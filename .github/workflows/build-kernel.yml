@@ -193,6 +193,8 @@ jobs:
               "deprecated-non-prototype",
               "strict-prototypes",
               "single-bit-bitfield-constant-conversion",
+              "pointer-to-int-cast",
+              "int-to-pointer-cast",
               "enum-conversion",
               "enum-compare",
               "misleading-indentation",
@@ -210,6 +212,26 @@ jobs:
                   mk = mk + clang_fix
               mk_path.write_text(mk)
           print("[OK] Disabled Clang 18 legacy-driver Werror warnings globally")
+
+          # 7. Fix missing #if IS_ENABLED(CONFIG_TCT_CHARGER) in mt6357-charger-type.c
+          ct_path = Path("kernel/drivers/power/supply/mt6357-charger-type.c")
+          ct = ct_path.read_text()
+          old_ct = (
+              "#if IS_ENABLED(CONFIG_TCT_CHARGER)\n"
+              "\tint redet_cnt;\n"
+              "\tenum power_supply_type real_charger_type; /* Added by bitao.xiong for defect-10053764 on 2020-10-22 */\n"
+              "\tenum power_supply_type charge_type;\n"
+              "#endif"
+          )
+          new_ct = (
+              "\tint redet_cnt;\n"
+              "\tenum power_supply_type real_charger_type;\n"
+              "\tenum power_supply_type charge_type;"
+          )
+          assert old_ct in ct, "mt6357-charger-type.c struct anchor not found"
+          ct = ct.replace(old_ct, new_ct, 1)
+          ct_path.write_text(ct)
+          print("[OK] Fixed mt6357-charger-type.c struct fields when CONFIG_TCT_CHARGER=n")
           PY
 
       - name: Integrate KernelSU-Next (legacy branch for 4.19 non-GKI)
