@@ -186,10 +186,22 @@ jobs:
           mfg_path.write_text(mfg)
           print("[OK] Fixed real PVRSRV_DEVICE_NODE* bug in mtk_mfgsys.c")
 
-          # 6. Prevent Clang 18 C23 -Werror,-Wdeprecated-non-prototype failures in vendor MTK drivers
+          # 6. Prevent Clang 18 C23/new-warning -Werror failures in legacy 4.19 vendor MTK drivers
           mk_path = Path("kernel/Makefile")
           mk = mk_path.read_text()
-          clang_fix = "\nKBUILD_CFLAGS += $(call cc-disable-warning, deprecated-non-prototype)\nKBUILD_CFLAGS += $(call cc-disable-warning, strict-prototypes)\n"
+          clang_warns = [
+              "deprecated-non-prototype",
+              "strict-prototypes",
+              "single-bit-bitfield-constant-conversion",
+              "enum-conversion",
+              "enum-compare",
+              "misleading-indentation",
+              "unused-but-set-variable",
+              "gnu-variable-sized-type-not-at-end",
+          ]
+          clang_fix = "\n" + "\n".join(
+              f"KBUILD_CFLAGS += $(call cc-disable-warning, {w})" for w in clang_warns
+          ) + "\n"
           if "deprecated-non-prototype" not in mk:
               anchor = "KBUILD_CFLAGS   += $(call cc-disable-warning, format-overflow)"
               if anchor in mk:
@@ -197,7 +209,7 @@ jobs:
               else:
                   mk = mk + clang_fix
               mk_path.write_text(mk)
-          print("[OK] Disabled Clang 18 deprecated-non-prototype/strict-prototypes Werror globally")
+          print("[OK] Disabled Clang 18 legacy-driver Werror warnings globally")
           PY
 
       - name: Integrate KernelSU-Next (legacy branch for 4.19 non-GKI)
