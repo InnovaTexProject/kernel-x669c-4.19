@@ -1,0 +1,6 @@
+recon/
+*.img
+*.dtb
+*.dts
+*.zip
+out/

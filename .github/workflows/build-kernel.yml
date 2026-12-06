@@ -1,0 +1,146 @@
+name: Build X669C 4.19.325 LTS + KernelSU-Next
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build_kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Install Clang, LLD & ARM64 cross-toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev cpio xz-utils zip unzip \
+            python3 gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            clang lld llvm git curl ca-certificates
+          clang --version
+          ld.lld --version
+
+      - name: Clone MT6765 Linux 4.19.325 LTS donor tree (plmzaq2112)
+        run: |
+          git clone --depth=1 https://github.com/plmzaq2112/android_kernel_mt6765.git kernel
+          head -n 6 kernel/Makefile
+
+      - name: Inject X669C FT8057 720x1612 LCM driver & register in mt65xx_lcm_list
+        run: |
+          cp -r drivers/ft8057_hdp_dsi_vdo_skw_skw_x669c kernel/drivers/misc/mediatek/lcm/
+
+          python3 - << 'PY'
+          from pathlib import Path
+
+          h_path = Path("kernel/drivers/misc/mediatek/lcm/mt65xx_lcm_list.h")
+          h = h_path.read_text()
+          decl = "extern struct LCM_DRIVER ft8057_hdp_dsi_vdo_skw_skw_x669c_lcm_drv;\n"
+          if decl not in h:
+              anchor = "extern struct LCM_DRIVER ft8006s_vdo_hdp_boe_helitai_lcm_drv;"
+              assert anchor in h, "Anchor not found in mt65xx_lcm_list.h"
+              h = h.replace(anchor, decl + anchor, 1)
+              h_path.write_text(h)
+
+          c_path = Path("kernel/drivers/misc/mediatek/lcm/mt65xx_lcm_list.c")
+          c = c_path.read_text()
+          entry = "\t&ft8057_hdp_dsi_vdo_skw_skw_x669c_lcm_drv,\n"
+          if entry not in c:
+              anchor = "struct LCM_DRIVER *lcm_driver_list[] = {\n"
+              assert anchor in c, "Anchor not found in mt65xx_lcm_list.c"
+              c = c.replace(anchor, anchor + entry, 1)
+              c_path.write_text(c)
+          print("Registered ft8057_hdp_dsi_vdo_skw_skw_x669c_lcm_drv cleanly!")
+          PY
+
+      - name: Integrate KernelSU-Next (legacy branch for 4.19 non-GKI)
+        run: |
+          cd kernel
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
+          ls -la drivers/kernelsu
+          grep -n kernelsu drivers/Makefile drivers/Kconfig
+
+      - name: Configure kernel (blossom_purity_defconfig + x669c.fragment)
+        run: |
+          cd kernel
+          mkdir -p out
+          COMMON_FLAGS="ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
+          make $COMMON_FLAGS blossom_purity_defconfig
+          scripts/kconfig/merge_config.sh -m -O out out/.config ../configs/x669c.fragment
+          make $COMMON_FLAGS olddefconfig
+          echo "=== Key Active Config Verification ==="
+          grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_LCM_WIDTH|CONFIG_LCM_HEIGHT|CONFIG_TOUCHSCREEN_FTS|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_MTK_GPU_VERSION|CONFIG_CRYPTO_ZSTD|CONFIG_DEFAULT_BBR)=' out/.config
+
+      - name: Compile Linux 4.19.325 LTS Image.gz
+        run: |
+          cd kernel
+          COMMON_FLAGS="ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
+          make -j"$(nproc)" $COMMON_FLAGS Image.gz Image
+          ls -lh out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz
+          strings out/arch/arm64/boot/Image | grep -m1 'Linux version 4.19' || true
+
+      - name: Package AnyKernel3 flashable zip (OrangeFox R12.0 ready)
+        run: |
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
+          rm -rf ak3/.git ak3/.github ak3/README.md
+          cp kernel/out/arch/arm64/boot/Image.gz ak3/Image.gz
+
+          cat << 'SH' > ak3/anykernel.sh
+          # AnyKernel3 Ramdisk Mod Script — InnovaTex X669C 4.19.325 LTS + KernelSU-Next
+          properties() { '
+          kernel.string=InnovaTex X669C Linux 4.19.325 LTS + KernelSU-Next by Fariz (@InnovaTex)
+          do.devicecheck=0
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          supported.versions=11-14
+          '; }
+
+          block=boot;
+          is_slot_device=1;
+          ramdisk_compression=auto;
+          patch_vbmeta_flag=auto;
+
+          . tools/ak3-core.sh;
+
+          dump_boot;
+          write_boot;
+          SH
+
+          mkdir -p dist
+          cp kernel/out/arch/arm64/boot/Image.gz dist/Image.gz
+          cp kernel/out/arch/arm64/boot/Image dist/Image
+          cp kernel/out/.config dist/x669c-4.19.325.config
+          (cd ak3 && zip -r9 ../dist/AnyKernel3-X669C-4.19.325-KSUN.zip .)
+          ls -lh dist/
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-x669c-4.19.325-ksun-b${{ github.run_number }}
+          path: dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v4.19.325-b${{ github.run_number }}
+          name: X669C Linux 4.19.325 LTS + KernelSU-Next (Build #${{ github.run_number }})
+          body: |
+            Experimental custom Linux **4.19.325 LTS** kernel for **Infinix HOT 30i (`X669C`, MT6765 Helio G37)**:
+            - **KernelSU-Next** (`legacy`, ARM64 syscall-table hook)
+            - **X669C Display (`ft8057_hdp_dsi_vdo_skw_skw_x669c`, 720x1612 90Hz exact stock timings)**
+            - **FocalTech SPI Touchscreen (`focaltech,fts`)**
+            - **Built-in Ralink RT5370 (`rt2800usb` + `minstrel_ht`)**, **Built-in MTK Connsys Wi-Fi/BT**, **PowerVR GE8320**, **ZRAM LZ4+ZSTD**, **TCP BBR**
+          files: |
+            dist/AnyKernel3-X669C-4.19.325-KSUN.zip
+            dist/Image.gz
+            dist/x669c-4.19.325.config
