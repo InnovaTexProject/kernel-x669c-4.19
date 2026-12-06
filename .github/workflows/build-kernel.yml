@@ -68,13 +68,17 @@ jobs:
           #    type-confusion -> garbage chan_id (0x771d8588) -> OOB oops!
           cmdq_path = Path("kernel/drivers/misc/mediatek/cmdq/v3/cmdq_helper_ext.c")
           cmdq = cmdq_path.read_text()
-          old_sec = """\t\tif (i >= sec_thread[0] && i <= sec_thread[1])
-\t\t\tchan_id = cmdq_mbox_sec_chan_id(clt->chan);"""
-          new_sec = """\t\tif (i >= sec_thread[0] && i <= sec_thread[1] &&
-\t\t    clt->chan && clt->chan->mbox && clt->chan->mbox->dev &&
-\t\t    of_device_is_compatible(clt->chan->mbox->dev->of_node,
-\t\t\t"mediatek,mailbox-gce-svp"))
-\t\t\tchan_id = cmdq_mbox_sec_chan_id(clt->chan);"""
+          old_sec = (
+              "\t\tif (i >= sec_thread[0] && i <= sec_thread[1])\n"
+              "\t\t\tchan_id = cmdq_mbox_sec_chan_id(clt->chan);"
+          )
+          new_sec = (
+              "\t\tif (i >= sec_thread[0] && i <= sec_thread[1] &&\n"
+              "\t\t    clt->chan && clt->chan->mbox && clt->chan->mbox->dev &&\n"
+              "\t\t    of_device_is_compatible(clt->chan->mbox->dev->of_node,\n"
+              '\t\t\t"mediatek,mailbox-gce-svp"))\n'
+              "\t\t\tchan_id = cmdq_mbox_sec_chan_id(clt->chan);"
+          )
           assert old_sec in cmdq, "cmdq sec_thread anchor not found"
           cmdq = cmdq.replace(old_sec, new_sec, 1)
 
