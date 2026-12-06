@@ -34,12 +34,22 @@ jobs:
           git clone --depth=1 https://github.com/plmzaq2112/android_kernel_mt6765.git kernel
           head -n 6 kernel/Makefile
 
-      - name: Inject X669C FT8057 720x1612 LCM driver & register in mt65xx_lcm_list
+      - name: Inject X669C FT8057 720x1612 LCM driver & patch donor bugs
         run: |
           cp -r drivers/ft8057_hdp_dsi_vdo_skw_skw_x669c kernel/drivers/misc/mediatek/lcm/
 
           python3 - << 'PY'
           from pathlib import Path
+
+          # Fix donor tree CONFIG_PROC_STRIPPED typo in void msg_init()/sem_init()/shm_init()
+          for ipc_file in ["kernel/ipc/msg.c", "kernel/ipc/sem.c", "kernel/ipc/shm.c"]:
+              p = Path(ipc_file)
+              if p.exists():
+                  txt = p.read_text()
+                  fixed = txt.replace("if (IS_ENABLED(CONFIG_PROC_STRIPPED))\n\t\treturn err;", "if (IS_ENABLED(CONFIG_PROC_STRIPPED))\n\t\treturn;")
+                  if fixed != txt:
+                      p.write_text(fixed)
+                      print(f"Patched CONFIG_PROC_STRIPPED void return in {ipc_file}")
 
           h_path = Path("kernel/drivers/misc/mediatek/lcm/mt65xx_lcm_list.h")
           h = h_path.read_text()
