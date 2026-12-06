@@ -9,7 +9,11 @@
 #ifndef BUILD_LK
 #include <linux/string.h>
 #include <linux/kernel.h>
+#include <linux/export.h>
 #endif
+
+int lcd_ic_ft8057 = 1;
+EXPORT_SYMBOL(lcd_ic_ft8057);
 
 #include "lcm_drv.h"
 #include "lcm_define.h"

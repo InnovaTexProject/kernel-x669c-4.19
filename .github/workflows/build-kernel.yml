@@ -253,6 +253,56 @@ jobs:
           bts = bts.replace(old_bts, new_bts, 1)
           bts_path.write_text(bts)
           print("[OK] Fixed dmcc.c & mtk_ts_bts.c")
+
+          # 9. Backport path_umount() to fs/namespace.c & fs/internal.h for KernelSU-Next
+          ns_path = Path("kernel/fs/namespace.c")
+          ns = ns_path.read_text()
+          if "int path_umount(" not in ns:
+              anchor = "int ksys_umount(char __user *name, int flags)"
+              assert anchor in ns, "ksys_umount anchor not found in fs/namespace.c"
+              backport = (
+                  "static int can_umount(const struct path *path, int flags)\n"
+                  "{\n"
+                  "\tstruct mount *mnt = real_mount(path->mnt);\n\n"
+                  "\tif (!may_mount())\n"
+                  "\t\treturn -EPERM;\n"
+                  "\tif (path->dentry != path->mnt->mnt_root)\n"
+                  "\t\treturn -EINVAL;\n"
+                  "\tif (!check_mnt(mnt))\n"
+                  "\t\treturn -EINVAL;\n"
+                  "\tif (mnt->mnt.mnt_flags & MNT_LOCKED)\n"
+                  "\t\treturn -EINVAL;\n"
+                  "\tif (flags & MNT_FORCE && !capable(CAP_SYS_ADMIN))\n"
+                  "\t\treturn -EPERM;\n"
+                  "\treturn 0;\n"
+                  "}\n\n"
+                  "int path_umount(struct path *path, int flags)\n"
+                  "{\n"
+                  "\tstruct mount *mnt = real_mount(path->mnt);\n"
+                  "\tint ret;\n\n"
+                  "\tret = can_umount(path, flags);\n"
+                  "\tif (!ret)\n"
+                  "\t\tret = do_umount(mnt, flags);\n\n"
+                  "\tdput(path->dentry);\n"
+                  "\tmntput_no_expire(mnt);\n"
+                  "\treturn ret;\n"
+                  "}\n\n"
+              )
+              ns = ns.replace(anchor, backport + anchor, 1)
+              ns_path.write_text(ns)
+
+          ih_path = Path("kernel/fs/internal.h")
+          ih = ih_path.read_text()
+          if "path_umount(" not in ih:
+              ih_anchor = "extern int finish_automount(struct vfsmount *, struct path *);"
+              assert ih_anchor in ih, "finish_automount anchor not found in fs/internal.h"
+              ih = ih.replace(
+                  ih_anchor,
+                  ih_anchor + "\nextern int path_umount(struct path *path, int flags);",
+                  1,
+              )
+              ih_path.write_text(ih)
+          print("[OK] Backported path_umount() for KernelSU-Next")
           PY
 
       - name: Integrate KernelSU-Next (legacy branch for 4.19 non-GKI)
