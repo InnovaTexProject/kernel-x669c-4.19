@@ -195,6 +195,7 @@ jobs:
               "single-bit-bitfield-constant-conversion",
               "pointer-to-int-cast",
               "int-to-pointer-cast",
+              "implicit-int",
               "enum-conversion",
               "enum-compare",
               "misleading-indentation",
@@ -232,6 +233,26 @@ jobs:
           ct = ct.replace(old_ct, new_ct, 1)
           ct_path.write_text(ct)
           print("[OK] Fixed mt6357-charger-type.c struct fields when CONFIG_TCT_CHARGER=n")
+
+          # 8. Fix dmcc.c missing return type & mtk_ts_bts.c fixed_ap_tmp when CONFIG_TCT_CHARGER=n
+          dmcc_path = Path("kernel/drivers/tct/dmcc.c")
+          if dmcc_path.exists():
+              dmcc = dmcc_path.read_text()
+              dmcc = dmcc.replace(
+                  "extern should_cancel_reclaim(struct mm_struct *mm);",
+                  "extern int should_cancel_reclaim(struct mm_struct *mm);",
+                  1,
+              )
+              dmcc_path.write_text(dmcc)
+
+          bts_path = Path("kernel/drivers/misc/mediatek/thermal/common/thermal_zones/mtk_ts_bts.c")
+          bts = bts_path.read_text()
+          old_bts = 'pr_info("[tcl_thermal_zone-bts] %s T_AP=%d fixed_ap_tmp=%d\\n", __func__, t_ret, fixed_ap_tmp);'
+          new_bts = 'pr_info("[tcl_thermal_zone-bts] %s T_AP=%d\\n", __func__, t_ret);'
+          assert old_bts in bts, "mtk_ts_bts.c fixed_ap_tmp anchor not found"
+          bts = bts.replace(old_bts, new_bts, 1)
+          bts_path.write_text(bts)
+          print("[OK] Fixed dmcc.c & mtk_ts_bts.c")
           PY
 
       - name: Integrate KernelSU-Next (legacy branch for 4.19 non-GKI)
