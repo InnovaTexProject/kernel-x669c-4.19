@@ -107,6 +107,76 @@ jobs:
               hl = hl.replace(old_vid, new_vid, 1)
           hl_path.write_text(hl)
           print("[OK] Patched hl7005.c for X669C aw32257 charger")
+
+          # 4. Fix Clang 18 -Werror,-Wstrict-prototypes in mtk-auddrv-afe.c
+          afe_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-afe.c")
+          afe = afe_path.read_text()
+          for fn in (
+              "Get_Afe_SramBase_Pointer",
+              "Get_Afe_SramCaptureBase_Pointer",
+              "Get_Afe_Powertop_Pointer",
+          ):
+              afe = afe.replace(f"void *{fn}()", f"void *{fn}(void)")
+          afe_path.write_text(afe)
+          print("[OK] Fixed strict-prototypes in mtk-auddrv-afe.c")
+
+          # 5. Fix real MediaTek GPU DVFS bug in mtk_mfgsys.c (ui32RGXDevIdx int vs PVRSRV_DEVICE_NODE*)
+          mfg_path = Path("kernel/drivers/gpu/mediatek/gpu_rgx/m1.13ED5776728/services/system/rogue/rgx_mtk/mt6765/mtk_mfgsys.c")
+          mfg = mfg_path.read_text()
+          old_mfg = (
+              "\tIMG_UINT32 ui32RGXDevIdx;\n"
+              "\tunsigned int ui32GPUFreq;\n"
+              "\tunsigned int ui32CurFreqID;\n"
+              "\tPVRSRV_DEV_POWER_STATE ePowerState;"
+          )
+          new_mfg = (
+              "\tPVRSRV_DEVICE_NODE *psDevNode;\n"
+              "\tunsigned int ui32GPUFreq;\n"
+              "\tunsigned int ui32CurFreqID;\n"
+              "\tPVRSRV_DEV_POWER_STATE ePowerState;"
+          )
+          assert old_mfg in mfg, "mtk_mfgsys decl anchor not found"
+          mfg = mfg.replace(old_mfg, new_mfg, 1)
+          old_idx = (
+              "\tui32RGXDevIdx = MTKGetRGXDevIdx();\n"
+              "\tif (ui32RGXDevIdx == MTK_RGX_DEVICE_INDEX_INVALID)\n"
+              "\t\treturn IMG_FALSE;\n\n"
+              "\teResult = PVRSRVDevicePreClockSpeedChange(ui32RGXDevIdx,\n"
+              "\t\t\tbIdleDevice, (void *)NULL);\n"
+              "\tif ((eResult == PVRSRV_OK) || (eResult == PVRSRV_ERROR_RETRY)) {\n"
+              "\t\tPVRSRVGetDevicePowerState(ui32RGXDevIdx, &ePowerState);\n"
+              "\t\tif (ePowerState != PVRSRV_DEV_POWER_STATE_ON)\n"
+              "\t\t\tMTKEnableMfgClock(IMG_FALSE);\n\n"
+              "\t\tmt_gpufreq_target(ui32NewFreqID);\n"
+              "\t\tui32CurFreqID = mt_gpufreq_get_cur_freq_index();\n"
+              "\t\tui32GPUFreq = mt_gpufreq_get_frequency_by_level(ui32CurFreqID);\n"
+              "\t\tgpu_freq = ui32GPUFreq;\n\n"
+              "\t\tMTKWriteBackFreqToRGX(ui32RGXDevIdx, ui32GPUFreq);"
+          )
+          new_idx = (
+              "\tpsDevNode = MTKGetRGXDevNode();\n"
+              "\tif (!psDevNode)\n"
+              "\t\treturn IMG_FALSE;\n\n"
+              "\teResult = PVRSRVDevicePreClockSpeedChange(psDevNode,\n"
+              "\t\t\tbIdleDevice, (void *)NULL);\n"
+              "\tif ((eResult == PVRSRV_OK) || (eResult == PVRSRV_ERROR_RETRY)) {\n"
+              "\t\tPVRSRVGetDevicePowerState(psDevNode, &ePowerState);\n"
+              "\t\tif (ePowerState != PVRSRV_DEV_POWER_STATE_ON)\n"
+              "\t\t\tMTKEnableMfgClock(IMG_FALSE);\n\n"
+              "\t\tmt_gpufreq_target(ui32NewFreqID);\n"
+              "\t\tui32CurFreqID = mt_gpufreq_get_cur_freq_index();\n"
+              "\t\tui32GPUFreq = mt_gpufreq_get_frequency_by_level(ui32CurFreqID);\n"
+              "\t\tgpu_freq = ui32GPUFreq;\n\n"
+              "\t\tMTKWriteBackFreqToRGX(psDevNode, ui32GPUFreq);"
+          )
+          assert old_idx in mfg, "mtk_mfgsys body anchor not found"
+          mfg = mfg.replace(old_idx, new_idx, 1)
+          old_post = "PVRSRVDevicePostClockSpeedChange(ui32RGXDevIdx,"
+          new_post = "PVRSRVDevicePostClockSpeedChange(psDevNode,"
+          assert old_post in mfg, "mtk_mfgsys post anchor not found"
+          mfg = mfg.replace(old_post, new_post, 1)
+          mfg_path.write_text(mfg)
+          print("[OK] Fixed real PVRSRV_DEVICE_NODE* bug in mtk_mfgsys.c")
           PY
 
       - name: Integrate KernelSU-Next (legacy branch for 4.19 non-GKI)
@@ -125,7 +195,7 @@ jobs:
           scripts/kconfig/merge_config.sh -m -O out out/.config ../configs/x669c.fragment
           make $COMMON_FLAGS olddefconfig
           echo "=== Key Active Config Verification ==="
-          grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_PSTORE|CONFIG_TRUSTONIC|CONFIG_MICROTRUST|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_TOUCHSCREEN_FT8057|CONFIG_CHARGER_HL7005|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_ATH9K_HTC|CONFIG_RTL8187|CONFIG_MT7601U|CONFIG_USB_CONFIGFS_F_HID|CONFIG_BT_HCIBTUSB|CONFIG_USB_SERIAL_CH341|CONFIG_SYSVIPC|CONFIG_NET_SCH_FQ_CODEL|CONFIG_DEFAULT_BBR|CONFIG_CRYPTO_ZSTD|CONFIG_MTK_GPU_VERSION|CONFIG_MTK_MD1_SUPPORT)=' out/.config
+          grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_PSTORE|CONFIG_TRUSTONIC_TEE_SUPPORT|CONFIG_TRUSTONIC_TEE_VERSION|CONFIG_MTK_TEE_GP_SUPPORT|CONFIG_MICROTRUST_TEE_SUPPORT|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_TOUCHSCREEN_FT8057|CONFIG_MTK_SWCHR_SUPPORT|CONFIG_CHARGER_HL7005|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_ATH9K_HTC|CONFIG_RTL8187|CONFIG_MT7601U|CONFIG_USB_CONFIGFS_F_HID|CONFIG_BT_HCIBTUSB|CONFIG_USB_SERIAL_CH341|CONFIG_SYSVIPC|CONFIG_NET_SCH_FQ_CODEL|CONFIG_DEFAULT_BBR|CONFIG_CRYPTO_ZSTD|CONFIG_MTK_GPU_VERSION|CONFIG_MTK_MD1_SUPPORT)=' out/.config
 
       - name: Compile Linux 4.19.325 LTS Image.gz
         run: |
