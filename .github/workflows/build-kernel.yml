@@ -39,17 +39,20 @@ jobs:
           cp -r drivers/ft8057_hdp_dsi_vdo_skw_skw_x669c kernel/drivers/misc/mediatek/lcm/
 
           python3 - << 'PY'
+          import re
           from pathlib import Path
 
           # Fix donor tree CONFIG_PROC_STRIPPED typo in void msg_init()/sem_init()/shm_init()
-          for ipc_file in ["kernel/ipc/msg.c", "kernel/ipc/sem.c", "kernel/ipc/shm.c"]:
-              p = Path(ipc_file)
-              if p.exists():
-                  txt = p.read_text()
-                  fixed = txt.replace("if (IS_ENABLED(CONFIG_PROC_STRIPPED))\n\t\treturn err;", "if (IS_ENABLED(CONFIG_PROC_STRIPPED))\n\t\treturn;")
-                  if fixed != txt:
-                      p.write_text(fixed)
-                      print(f"Patched CONFIG_PROC_STRIPPED void return in {ipc_file}")
+          for p in Path("kernel/ipc").glob("*.c"):
+              txt = p.read_text()
+              fixed = re.sub(
+                  r'(if \(IS_ENABLED\(CONFIG_PROC_STRIPPED\)\)\s*\n\s*)return\s+[^;]+;',
+                  r'\1return;',
+                  txt,
+              )
+              if fixed != txt:
+                  p.write_text(fixed)
+                  print(f"Patched CONFIG_PROC_STRIPPED void return in {p}")
 
           h_path = Path("kernel/drivers/misc/mediatek/lcm/mt65xx_lcm_list.h")
           h = h_path.read_text()
