@@ -106,7 +106,15 @@ jobs:
           if old_vid in hl:
               hl = hl.replace(old_vid, new_vid, 1)
           hl_path.write_text(hl)
-          print("[OK] Patched hl7005.c for X669C aw32257 charger")
+          # Allow CHARGER_HL7005 under MTK_CHARGER directly (without altering SWCHR flow)
+          chk_path = Path("kernel/drivers/power/supply/mediatek/charger/Kconfig")
+          chk = chk_path.read_text()
+          old_hlk = 'config CHARGER_HL7005\n\tbool "Charger Driver for Halo HL7005 Charger IC"\n\tdepends on MTK_SWCHR_SUPPORT'
+          new_hlk = 'config CHARGER_HL7005\n\tbool "Charger Driver for Halo HL7005 Charger IC"\n\tdepends on MTK_CHARGER'
+          if old_hlk in chk:
+              chk = chk.replace(old_hlk, new_hlk, 1)
+              chk_path.write_text(chk)
+          print("[OK] Patched hl7005.c & Kconfig for X669C aw32257 charger")
 
           # 4. Fix Clang 18 -Werror,-Wstrict-prototypes in mtk-auddrv-afe.c
           afe_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-afe.c")
@@ -177,6 +185,19 @@ jobs:
           mfg = mfg.replace(old_post, new_post, 1)
           mfg_path.write_text(mfg)
           print("[OK] Fixed real PVRSRV_DEVICE_NODE* bug in mtk_mfgsys.c")
+
+          # 6. Prevent Clang 18 C23 -Werror,-Wdeprecated-non-prototype failures in vendor MTK drivers
+          mk_path = Path("kernel/Makefile")
+          mk = mk_path.read_text()
+          clang_fix = "\nKBUILD_CFLAGS += $(call cc-disable-warning, deprecated-non-prototype)\nKBUILD_CFLAGS += $(call cc-disable-warning, strict-prototypes)\n"
+          if "deprecated-non-prototype" not in mk:
+              anchor = "KBUILD_CFLAGS   += $(call cc-disable-warning, format-overflow)"
+              if anchor in mk:
+                  mk = mk.replace(anchor, anchor + clang_fix, 1)
+              else:
+                  mk = mk + clang_fix
+              mk_path.write_text(mk)
+          print("[OK] Disabled Clang 18 deprecated-non-prototype/strict-prototypes Werror globally")
           PY
 
       - name: Integrate KernelSU-Next (legacy branch for 4.19 non-GKI)
