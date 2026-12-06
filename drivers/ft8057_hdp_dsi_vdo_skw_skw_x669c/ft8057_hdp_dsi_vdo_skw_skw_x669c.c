@@ -93,10 +93,14 @@ static void lcm_get_params(struct LCM_PARAMS *params)
 	memset(params, 0, sizeof(struct LCM_PARAMS));
 
 	params->type = LCM_TYPE_DSI;
+	params->lcm_if = LCM_INTERFACE_DSI0;
+	params->lcm_cmd_if = LCM_INTERFACE_DSI0;
 	params->width = FRAME_WIDTH;
 	params->height = FRAME_HEIGHT;
 	params->physical_width = PHYSICAL_WIDTH;
 	params->physical_height = PHYSICAL_HEIGHT;
+	params->physical_width_um = 69660;
+	params->physical_height_um = 158670;
 
 	params->dsi.mode = BURST_VDO_MODE;
 	params->dsi.LANE_NUM = LCM_FOUR_LANE;
@@ -107,7 +111,7 @@ static void lcm_get_params(struct LCM_PARAMS *params)
 	params->dsi.packet_size = 256;
 	params->dsi.PS = LCM_PACKED_PS_24BIT_RGB888;
 
-	/* Exact X669C stock timings extracted from boot_a_backup.img */
+	/* Exact X669C stock timings extracted from boot_a_backup.img @ 0x7cee70 */
 	params->dsi.vertical_sync_active = 6;
 	params->dsi.vertical_backporch = 28;
 	params->dsi.vertical_frontporch = 264;
@@ -118,9 +122,45 @@ static void lcm_get_params(struct LCM_PARAMS *params)
 	params->dsi.horizontal_frontporch = 16;
 	params->dsi.horizontal_active_pixel = FRAME_WIDTH;
 
+	params->dsi.HS_TRAIL = 15;
 	params->dsi.PLL_CLOCK = 432;
 	params->dsi.ssc_disable = 1;
+	params->dsi.ssc_range = 4;
+	params->dsi.noncont_clock = 1;
+	params->dsi.noncont_clock_period = 1;
 	params->dsi.esd_check_enable = 0;
+	params->dsi.customization_esd_check_enable = 0;
+
+	params->dsi.dynamic_switch_mipi = 1;
+	params->dsi.horizontal_backporch_dyn = 38;
+	params->dsi.PLL_CLOCK_dyn = 446;
+
+#ifdef CONFIG_MTK_HIGH_FRAME_RATE
+	params->dsi.dfps_enable = 1;
+	params->dsi.dfps_default_fps = 9000;
+	params->dsi.dfps_def_vact_tim_fps = 9000;
+	params->dsi.dfps_num = 2;
+
+	/* 90 Hz */
+	params->dsi.dfps_params[0].level = DFPS_LEVEL0;
+	params->dsi.dfps_params[0].fps = 9000;
+	params->dsi.dfps_params[0].vertical_frontporch = 264;
+	params->dsi.dfps_params[0].vertical_frontporch_for_low_power = 264;
+	params->dsi.dfps_params[0].vact_timing_fps = 9000;
+	params->dsi.dfps_params[0].dynamic_switch_mipi = 1;
+	params->dsi.dfps_params[0].horizontal_backporch_dyn = 38;
+	params->dsi.dfps_params[0].PLL_CLOCK_dyn = 446;
+
+	/* 60 Hz */
+	params->dsi.dfps_params[1].level = DFPS_LEVEL1;
+	params->dsi.dfps_params[1].fps = 6000;
+	params->dsi.dfps_params[1].vertical_frontporch = 1219;
+	params->dsi.dfps_params[1].vertical_frontporch_for_low_power = 1219;
+	params->dsi.dfps_params[1].vact_timing_fps = 9000;
+	params->dsi.dfps_params[1].dynamic_switch_mipi = 1;
+	params->dsi.dfps_params[1].horizontal_backporch_dyn = 38;
+	params->dsi.dfps_params[1].PLL_CLOCK_dyn = 446;
+#endif
 }
 
 static void lcm_init(void)

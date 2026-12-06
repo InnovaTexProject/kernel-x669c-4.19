@@ -89,29 +89,114 @@ jobs:
           cmdq_path.write_text(cmdq)
           print("[OK] Patched cmdq_helper_ext.c (safe gce_mbox_svp check + bounds guard)")
 
-          # 3. Add X669C aw32257 (FAN5405/HL7005 register-compatible @ 0x6a) to hl7005.c
-          hl_path = Path("kernel/drivers/power/supply/mediatek/charger/hl7005.c")
-          hl = hl_path.read_text()
-          old_of = '{.compatible = "halo,hl7005"},'
-          new_of = (
-              '{.compatible = "halo,hl7005"},\n'
-              '\t{.compatible = "awinic,aw32257"},\n'
-              '\t{.compatible = "mediatek,aw32257"},\n'
-              '\t{.compatible = "aw32257"},'
+          # 3. Wire X669C AW32257 switching charger (@ 0x6a, FAN5405/BQ24158 register-compatible)
+          #    into MT6765 Charger Framework v2 (drivers/power/supply/bq24158_v1.c)
+          #    and fix 6 critical vendor bugs in bq24158_v1.c (div-by-zero, NULL id, pinctrl abort, HZ_MODE, shutdown IRQ).
+          bq_path = Path("kernel/drivers/power/supply/bq24158_v1.c")
+          bq = bq_path.read_text()
+
+          # 3a. Fix pinctrl deinit NULL deref
+          old_pput = "\tdevm_pinctrl_put(bq->pinctrl.pinctrl);"
+          new_pput = "\tif (bq->pinctrl.pinctrl)\n\t\tdevm_pinctrl_put(bq->pinctrl.pinctrl);"
+          assert old_pput in bq, "bq24158_v1 pinctrl_put anchor not found"
+          bq = bq.replace(old_pput, new_pput, 1)
+
+          # 3b. Never enable HZ_MODE during boot hw_init (prevents VBUS disconnect latch)
+          old_hz = "\t\t{F_HZ_MODE,1},"
+          new_hz = "\t\t{F_HZ_MODE, 0},"
+          assert old_hz in bq, "bq24158_v1 HZ_MODE anchor not found"
+          bq = bq.replace(old_hz, new_hz, 1)
+
+          # 3c. Make TCL pinctrl optional so X669C DTBO aw32257 node probes cleanly
+          old_pinit = (
+              "\tret = bq24158_pinctrl_init(bq);\n"
+              "\tif (ret < 0) {\n"
+              '\t\tdev_err(bq->dev, "Couldn\'t initialize pinctrl ret=%d\\n", ret);\n'
+              "\t\treturn ret;\n"
+              "\t}"
           )
-          assert old_of in hl, "hl7005 of_match anchor not found"
-          hl = hl.replace(old_of, new_of, 1)
-          old_vid = "if (ret != 2) {"
-          new_vid = "if (ret != 2 && ret != 7) {"
-          if old_vid in hl:
-              hl = hl.replace(old_vid, new_vid, 1)
-          hl_path.write_text(hl)
-          # Ensure hl7005.o (AW32257 charger) is always compiled into MTK charger subsystem
-          chg_mk = Path("kernel/drivers/power/supply/mediatek/charger/Makefile")
-          cmk = chg_mk.read_text()
-          cmk = cmk.replace("obj-$(CONFIG_CHARGER_HL7005) += hl7005.o", "obj-y += hl7005.o", 1)
-          chg_mk.write_text(cmk)
-          print("[OK] Patched hl7005.c & Makefile for X669C aw32257 charger")
+          new_pinit = (
+              "\tret = bq24158_pinctrl_init(bq);\n"
+              "\tif (ret < 0) {\n"
+              '\t\tdev_info(bq->dev, "Optional charger pinctrl absent (ret=%d), continuing\\n", ret);\n'
+              "\t\tbq->pinctrl.pinctrl = NULL;\n"
+              "\t}"
+          )
+          assert old_pinit in bq, "bq24158_v1 pinctrl_init anchor not found"
+          bq = bq.replace(old_pinit, new_pinit, 1)
+
+          # 3d. Fix divide-by-zero bug: resistor_sense was read AFTER dividing by it!
+          old_div = "\tbq->init_data.low_chg_current = (22100 / bq->init_data.resistor_sense) * 1000;\n"
+          assert old_div in bq, "bq24158_v1 div-by-zero anchor not found"
+          bq = bq.replace(old_div, "", 1)
+          old_rsns = (
+              "\tif (ret < 0)\n"
+              "\t\tbq->init_data.resistor_sense = 68;\n"
+          )
+          new_rsns = (
+              "\tif (ret < 0 || bq->init_data.resistor_sense == 0)\n"
+              "\t\tbq->init_data.resistor_sense = 68;\n"
+              "\tbq->init_data.low_chg_current = (22100 / bq->init_data.resistor_sense) * 1000;\n"
+          )
+          assert old_rsns in bq, "bq24158_v1 resistor_sense anchor not found"
+          bq = bq.replace(old_rsns, new_rsns, 1)
+
+          # 3e. Guard NULL i2c_device_id on OF match
+          old_id = "\t\tbq->chip = (enum bq24158_chip)id->driver_data;"
+          new_id = "\t\tbq->chip = id ? (enum bq24158_chip)id->driver_data : BQ24158;"
+          assert old_id in bq, "bq24158_v1 id->driver_data anchor not found"
+          bq = bq.replace(old_id, new_id, 1)
+
+          # 3f. Guard IRQ free and charger unregister on remove/shutdown
+          old_firq = "\tdevm_free_irq(&client->dev, client->irq, bq);"
+          new_firq = "\tif (client->irq)\n\t\tdevm_free_irq(&client->dev, client->irq, bq);"
+          assert old_firq in bq, "bq24158_v1 devm_free_irq anchor not found"
+          bq = bq.replace(old_firq, new_firq)
+
+          old_unreg = "\tcharger_device_unregister(bq->chg_dev);"
+          new_unreg = "\tif (!IS_ERR_OR_NULL(bq->chg_dev))\n\t\tcharger_device_unregister(bq->chg_dev);"
+          assert old_unreg in bq, "bq24158_v1 charger_device_unregister anchor not found"
+          bq = bq.replace(old_unreg, new_unreg)
+
+          # 3g. Add awinic,aw32257 compatible and i2c_device_id
+          old_i2cid = '\t{ "bq24158", BQ24158 },'
+          new_i2cid = '\t{ "bq24158", BQ24158 },\n\t{ "aw32257", BQ24158 },'
+          assert old_i2cid in bq, "bq24158_v1 i2c_ids anchor not found"
+          bq = bq.replace(old_i2cid, new_i2cid, 1)
+
+          old_of = '\t{ .compatible = "mediatek,bq24158", },'
+          new_of = (
+              '\t{ .compatible = "mediatek,bq24158", },\n'
+              '\t{ .compatible = "awinic,aw32257", },\n'
+              '\t{ .compatible = "mediatek,aw32257", },\n'
+              '\t{ .compatible = "aw32257", },'
+          )
+          assert old_of in bq, "bq24158_v1 of_match anchor not found"
+          bq = bq.replace(old_of, new_of, 1)
+          bq_path.write_text(bq)
+          print("[OK] Patched drivers/power/supply/bq24158_v1.c for X669C awinic,aw32257 (6 safety fixes)")
+
+          # 3h. Prevent Focaltech_Touch_FT8057 from flashing TCL BoraTF firmware or resetting X669C TDDI at boot
+          fts_cfg_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_config.h")
+          fts_cfg = fts_cfg_path.read_text()
+          old_up = "#define FTS_AUTO_UPGRADE_EN                     1"
+          new_up = "#define FTS_AUTO_UPGRADE_EN                     0"
+          assert old_up in fts_cfg, "FTS_AUTO_UPGRADE_EN anchor not found"
+          fts_cfg = fts_cfg.replace(old_up, new_up, 1)
+          old_esd = "#define FTS_ESDCHECK_EN                         1"
+          new_esd = "#define FTS_ESDCHECK_EN                         0"
+          assert old_esd in fts_cfg, "FTS_ESDCHECK_EN anchor not found"
+          fts_cfg = fts_cfg.replace(old_esd, new_esd, 1)
+          fts_cfg_path.write_text(fts_cfg)
+
+          fts_core_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_core.c")
+          fts_core = fts_core_path.read_text()
+          old_rst = "    for (cnt = 0; cnt < 3; cnt++) {\n        fts_reset_proc(0);"
+          new_rst = "    for (cnt = 0; cnt < 3; cnt++) {\n        if (cnt > 0)\n            fts_reset_proc(0);"
+          assert old_rst in fts_core, "fts_reset_proc anchor not found"
+          fts_core = fts_core.replace(old_rst, new_rst, 1)
+          fts_core_path.write_text(fts_core)
+          print("[OK] Hardened Focaltech_Touch_FT8057 (disabled TCL FW overwrite & initial TDDI reset)")
 
           # 4. Fix Clang 18 -Werror,-Wstrict-prototypes in mtk-auddrv-afe.c
           afe_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-afe.c")
@@ -318,7 +403,7 @@ jobs:
           scripts/kconfig/merge_config.sh -m -O out out/.config ../configs/x669c.fragment
           make $COMMON_FLAGS olddefconfig
           echo "=== Key Active Config Verification ==="
-          grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_PSTORE|CONFIG_TRUSTONIC_TEE_SUPPORT|CONFIG_TRUSTONIC_TEE_VERSION|CONFIG_MTK_TEE_GP_SUPPORT|CONFIG_MICROTRUST_TEE_SUPPORT|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_TOUCHSCREEN_FT8057|CONFIG_MTK_SWCHR_SUPPORT|CONFIG_CHARGER_HL7005|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_ATH9K_HTC|CONFIG_RTL8187|CONFIG_MT7601U|CONFIG_USB_CONFIGFS_F_HID|CONFIG_BT_HCIBTUSB|CONFIG_USB_SERIAL_CH341|CONFIG_SYSVIPC|CONFIG_NET_SCH_FQ_CODEL|CONFIG_DEFAULT_BBR|CONFIG_CRYPTO_ZSTD|CONFIG_MTK_GPU_VERSION|CONFIG_MTK_MD1_SUPPORT)=' out/.config
+          grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_PSTORE|CONFIG_TRUSTONIC_TEE_SUPPORT|CONFIG_TRUSTONIC_TEE_VERSION|CONFIG_MTK_TEE_GP_SUPPORT|CONFIG_MICROTRUST_TEE_SUPPORT|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_MTK_HIGH_FRAME_RATE|CONFIG_TOUCHSCREEN_FT8057|CONFIG_MTK_CHARGER|CONFIG_CHARGER_BQ24158_V1|CONFIG_TCPC_RT1711H|CONFIG_TCPC_WUSB3801|CONFIG_USB_POWER_DELIVERY|CONFIG_TCT_PROJECT_BORATF|CONFIG_TCT_DEVICEINFO|CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_ATH9K_HTC|CONFIG_RTL8187|CONFIG_MT7601U|CONFIG_USB_CONFIGFS_F_HID|CONFIG_BT_HCIBTUSB|CONFIG_USB_SERIAL_CH341|CONFIG_SYSVIPC|CONFIG_NET_SCH_FQ_CODEL|CONFIG_DEFAULT_BBR|CONFIG_CRYPTO_ZSTD|CONFIG_MTK_GPU_VERSION|CONFIG_MTK_MD1_SUPPORT)=' out/.config
 
       - name: Compile Linux 4.19.325 LTS Image.gz
         run: |
@@ -327,6 +412,57 @@ jobs:
           make -j"$(nproc)" $COMMON_FLAGS Image.gz Image
           ls -lh out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz
           strings out/arch/arm64/boot/Image | grep -m1 'Linux version 4.19' || true
+
+      - name: Hard CI Gate — Verify Critical X669C Hardware Drivers in Image
+        run: |
+          python3 - << 'PY'
+          from pathlib import Path
+          import sys
+
+          img = Path("kernel/out/arch/arm64/boot/Image").read_bytes()
+          img_gz = Path("kernel/out/arch/arm64/boot/Image.gz").stat().st_size
+
+          required = [
+              b"awinic,aw32257",
+              b"bq24158_chg_stat_irq",
+              b"rt1711_type_c_port0",
+              b"rt1711h_check_revision",
+              b"ft8057_hdp_dsi_vdo_skw_skw_x669c",
+              b"lcd_ic_ft8057",
+              b"focaltech,fts",
+              b"Trustonic",
+              b"mobicore-user",
+              b"mediatek,mailbox-gce-svp",
+              b"kernelsu",
+              b"rt2800usb",
+          ]
+          forbidden = [
+              b"wusb3801",
+          ]
+
+          ok = True
+          for tok in required:
+              found = tok in img
+              print(f"  [{'OK' if found else 'FAIL'}] required: {tok.decode()}")
+              if not found:
+                  ok = False
+
+          for tok in forbidden:
+              found = tok in img
+              print(f"  [{'FAIL' if found else 'OK'}] forbidden: {tok.decode()} ({'PRESENT!' if found else 'absent'})")
+              if found:
+                  ok = False
+
+          max_gz = 13_400_000  # must fit inside 32 MiB boot_a with 18.95 MiB OFOX ramdisk
+          print(f"  Image.gz size: {img_gz:,} bytes ({img_gz/1048576:.2f} MiB), budget <= {max_gz/1048576:.2f} MiB")
+          if img_gz > max_gz:
+              print("  [FAIL] Image.gz exceeds 32 MiB OFOX boot_a budget!")
+              ok = False
+
+          if not ok:
+              sys.exit(1)
+          print("[PASS] All X669C hardware driver binary gates passed!")
+          PY
 
       - name: Package AnyKernel3 flashable zip (OrangeFox R12.0 ready)
         run: |
