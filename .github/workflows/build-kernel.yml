@@ -198,6 +198,27 @@ jobs:
           fts_core_path.write_text(fts_core)
           print("[OK] Hardened Focaltech_Touch_FT8057 (disabled TCL FW overwrite & initial TDDI reset)")
 
+          # 3i. Fix broken TCL #if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING) in include/linux/leds.h
+          #     (TCL omitted the #else branch, leaving enum led_brightness undefined when disabled!)
+          leds_path = Path("kernel/include/linux/leds.h")
+          leds = leds_path.read_text()
+          start_tag = "#if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING)"
+          end_tag = "//End add by jingqing.yan for PWM mapping2047  task11447795 20210819"
+          s_idx = leds.find(start_tag)
+          e_idx = leds.find(end_tag)
+          assert s_idx != -1 and e_idx != -1 and e_idx > s_idx, "leds.h TCT backlight block not found"
+          std_enum = (
+              "enum led_brightness {\n"
+              "\tLED_OFF\t\t= 0,\n"
+              "\tLED_ON\t\t= 1,\n"
+              "\tLED_HALF\t= 127,\n"
+              "\tLED_FULL\t= 255,\n"
+              "};\n"
+          )
+          leds = leds[:s_idx] + std_enum + leds[e_idx + len(end_tag):]
+          leds_path.write_text(leds)
+          print("[OK] Restored standard Linux enum led_brightness in include/linux/leds.h")
+
           # 4. Fix Clang 18 -Werror,-Wstrict-prototypes in mtk-auddrv-afe.c
           afe_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-afe.c")
           afe = afe_path.read_text()
