@@ -1,6 +1,6 @@
 # InnovaTex X669C (Infinix HOT 30i, MT6765 Helio G37)
 # Linux 4.19.325 LTS (CIP SLTS v4.19-st20) + Trustonic TEE 500 + KernelSU-Next + Kali NetHunter + Performance Suite
-CONFIG_LOCALVERSION="-InnovaTex-X669C-KSUN-NH"
+CONFIG_LOCALVERSION="-InnovaTexProject-X669C-KSUN-NH"
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_IKCONFIG=y
 CONFIG_IKCONFIG_PROC=y

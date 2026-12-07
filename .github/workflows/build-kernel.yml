@@ -338,6 +338,17 @@ jobs:
           tcpc_ev_path.write_text(tcpc_ev)
           print("[OK] Guarded IS_ERR_OR_NULL(tcpc->chg_psy) in tcpci_event.c")
 
+          # 3l. Clean branding in both linux_banner & /proc/version: "(InnovaTexProject)" without '@'
+          ver_path = Path("kernel/init/version.c")
+          ver = ver_path.read_text()
+          old_b1 = '" (" LINUX_COMPILE_BY "@"\n\tLINUX_COMPILE_HOST ")"'
+          old_b2 = '" (" LINUX_COMPILE_BY "@" LINUX_COMPILE_HOST ")"'
+          assert old_b1 in ver and old_b2 in ver, "init/version.c banner anchors not found"
+          ver = ver.replace(old_b1, '" (InnovaTexProject)"', 1)
+          ver = ver.replace(old_b2, '" (InnovaTexProject)"', 1)
+          ver_path.write_text(ver)
+          print("[OK] Set linux_banner & /proc/version branding to (InnovaTexProject)")
+
           # 4. Fix Clang 18 -Werror,-Wstrict-prototypes in mtk-auddrv-afe.c
           afe_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-afe.c")
           afe = afe_path.read_text()
@@ -544,10 +555,8 @@ jobs:
           patch = (
               anchor + "\n"
               "#ifdef CONFIG_ARM64\n"
-              "\tif (!ksu_sth_syscall_table) {\n"
-              "\t\textern const void * const sys_call_table[];\n"
+              "\tif (!ksu_sth_syscall_table)\n"
               "\t\tksu_sth_syscall_table = (ksu_syscall_fn_t *)sys_call_table;\n"
-              "\t}\n"
               "#endif"
           )
           assert anchor in sth, "syscall_table_hook.c anchor not found"
@@ -572,8 +581,8 @@ jobs:
       - name: Compile Linux 4.19.325 LTS Image.gz
         run: |
           cd kernel
-          export KBUILD_BUILD_USER=Fariz
-          export KBUILD_BUILD_HOST=InnovaTex
+          export KBUILD_BUILD_USER=InnovaTex
+          export KBUILD_BUILD_HOST=InnovaTexProject
           COMMON_FLAGS="ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
           make -j"$(nproc)" $COMMON_FLAGS Image.gz Image
           ls -lh out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz
@@ -648,7 +657,7 @@ jobs:
           cat << 'SH' > ak3/anykernel.sh
           # AnyKernel3 Ramdisk Mod Script — InnovaTex X669C 4.19.325 LTS + KernelSU-Next
           properties() { '
-          kernel.string=InnovaTex X669C Linux 4.19.325 LTS + Trustonic 500 + KernelSU-Next by Fariz (@InnovaTex)
+          kernel.string=InnovaTexProject X669C Linux 4.19.325 LTS + Trustonic 500 + KernelSU-Next
           do.devicecheck=0
           do.modules=0
           do.systemless=1
