@@ -71,8 +71,8 @@ static struct work_struct ocp81375_work_ch1;
 static struct work_struct ocp81375_work_ch2;
 
 static struct flashlight_device_id ocp81375_id_table[OCP81375_CHANNEL_NUM] = {
-	{0, 0, 0, OCP81375_NAME, OCP81375_CHANNEL_CH1, 0},
-	{1, 0, 0, OCP81375_NAME, OCP81375_CHANNEL_CH2, 0},
+	{0, 0, 0, OCP81375_NAME, OCP81375_CHANNEL_CH1, 1},
+	{1, 0, 0, OCP81375_NAME, OCP81375_CHANNEL_CH2, 1},
 };
 
 /* Current lookup (mA) and register duty tables (standard 26-step OCP81375/LM3644) */
@@ -343,6 +343,14 @@ static int ocp81375_ioctl(unsigned int cmd, unsigned long arg)
 
 	case FLASH_IOC_IS_CHARGER_READY:
 		fl_arg->arg = 1;
+		break;
+
+	case FLASH_IOC_SET_SCENARIO:
+		break;
+
+	case FLASH_IOC_GET_HW_FAULT:
+	case FLASH_IOC_GET_HW_FAULT2:
+		fl_arg->arg = 0;
 		break;
 
 	default:
