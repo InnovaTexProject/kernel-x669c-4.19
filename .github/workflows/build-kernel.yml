@@ -321,7 +321,35 @@ jobs:
           pdisp_path.write_text(pdisp)
           print("[OK] Fixed X669C atag,videolfb struct offset (+4B tran_ext) & primary_display NULL guard")
 
-          # 3k. Fix Build #19 t=11.49s crash in tcpci_event.c (ERR_PTR(-ENODEV) passed to power_supply_get_property)
+          # 3k. Fix Build #19/#22 t=11.49s/11.54s crash:
+          #     (1) Disable hardcoded #define CONFIG_USB_PD_WAIT_BC12 in tcpci_config.h (matches stock X669C)
+          #     (2) Fix ERR_PTR(-ENODEV) check in tcpci_core.c (devm_power_supply_get_by_phandle returns ERR_PTR, not NULL)
+          #     (3) Guard IS_ERR_OR_NULL(psy) globally in power_supply_get_property() + tcpci_event.c
+          tcpc_cfg_path = Path("kernel/drivers/misc/mediatek/typec/tcpc/inc/tcpci_config.h")
+          tcpc_cfg = tcpc_cfg_path.read_text()
+          assert "#define CONFIG_USB_PD_WAIT_BC12" in tcpc_cfg, "tcpci_config.h WAIT_BC12 anchor not found"
+          tcpc_cfg = tcpc_cfg.replace("#define CONFIG_USB_PD_WAIT_BC12", "/* #define CONFIG_USB_PD_WAIT_BC12 */", 1)
+          tcpc_cfg_path.write_text(tcpc_cfg)
+
+          tcpc_core_path = Path("kernel/drivers/misc/mediatek/typec/tcpc/tcpci_core.c")
+          tcpc_core = tcpc_core_path.read_text()
+          assert "\tif (!tcpc->chg_psy) {" in tcpc_core, "tcpci_core.c chg_psy check anchor not found"
+          tcpc_core = tcpc_core.replace("\tif (!tcpc->chg_psy) {", "\tif (IS_ERR_OR_NULL(tcpc->chg_psy)) {\n\t\ttcpc->chg_psy = NULL;", 1)
+          tcpc_core_path.write_text(tcpc_core)
+
+          psy_core_path = Path("kernel/drivers/power/supply/power_supply_core.c")
+          psy_core = psy_core_path.read_text()
+          old_psg = (
+              "int power_supply_get_property(struct power_supply *psy,\n"
+              "\t\t\t    enum power_supply_property psp,\n"
+              "\t\t\t    union power_supply_propval *val)\n"
+              "{"
+          )
+          new_psg = old_psg + "\n\tif (IS_ERR_OR_NULL(psy))\n\t\treturn -ENODEV;"
+          assert old_psg in psy_core, "power_supply_core.c power_supply_get_property anchor not found"
+          psy_core = psy_core.replace(old_psg, new_psg, 1)
+          psy_core_path.write_text(psy_core)
+
           tcpc_ev_path = Path("kernel/drivers/misc/mediatek/typec/tcpc/tcpci_event.c")
           tcpc_ev = tcpc_ev_path.read_text()
           old_psy = (
@@ -336,7 +364,7 @@ jobs:
           assert old_psy in tcpc_ev, "tcpci_event.c chg_psy anchor not found"
           tcpc_ev = tcpc_ev.replace(old_psy, new_psy, 1)
           tcpc_ev_path.write_text(tcpc_ev)
-          print("[OK] Guarded IS_ERR_OR_NULL(tcpc->chg_psy) in tcpci_event.c")
+          print("[OK] Disabled hardcoded CONFIG_USB_PD_WAIT_BC12 + hardened tcpci_core & power_supply_get_property")
 
           # 3l. Clean branding in both linux_banner & /proc/version: "(InnovaTexProject)" without '@'
           ver_path = Path("kernel/init/version.c")
