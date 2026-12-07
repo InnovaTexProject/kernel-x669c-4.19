@@ -189,11 +189,18 @@ jobs:
           assert old_tadd2 in bq, "bq24158_v1 kick_work timespec_add anchor not found"
           bq = bq.replace(old_tadd2, new_tadd2, 1)
 
-          old_enc = "static int bq24158_enable_charging(struct charger_device *chg_dev, bool en)\n{\n\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n\tdev_dbg(bq->dev, \"%s: en=%d\\n\", __func__, en);"
-          new_enc = (
+          old_gvar = "static bool bq24158_is_volatile_reg(struct device *dev, unsigned int reg)"
+          new_gvar = (
               "static bool g_x669c_otg_active;\n"
               "bool x669c_is_otg_active(void)\n{\n\treturn g_x669c_otg_active;\n}\n"
               "EXPORT_SYMBOL(x669c_is_otg_active);\n\n"
+              "static bool bq24158_is_volatile_reg(struct device *dev, unsigned int reg)"
+          )
+          assert old_gvar in bq, "bq24158_v1 volatile_reg anchor not found"
+          bq = bq.replace(old_gvar, new_gvar, 1)
+
+          old_enc = "static int bq24158_enable_charging(struct charger_device *chg_dev, bool en)\n{\n\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n\tdev_dbg(bq->dev, \"%s: en=%d\\n\", __func__, en);"
+          new_enc = (
               "static int bq24158_enable_charging(struct charger_device *chg_dev, bool en)\n{\n"
               "\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n"
               "\tif (g_x669c_otg_active) {\n\t\tdev_dbg(bq->dev, \"X669C: skip enable_charging(%d) during OTG\\n\", en);\n\t\treturn 0;\n\t}\n"
@@ -982,11 +989,12 @@ jobs:
           #   - Guard flashlight_release() so concurrent /dev/flashlight close or active QS torch won't prematurely kill LEDs
           flc_path = Path("kernel/drivers/misc/mediatek/flashlight/flashlight-core.c")
           flc = flc_path.read_text()
-          old_flc_cls = "static struct class *flashlight_class;"
-          new_flc_cls = (
+          old_flc_top = "static DEFINE_MUTEX(fl_mutex);\nLIST_HEAD(flashlight_list);"
+          new_flc_top = (
               "#include <linux/kernel.h>\n"
               "#include <linux/atomic.h>\n"
-              "static struct class *flashlight_class;\n"
+              "static DEFINE_MUTEX(fl_mutex);\n"
+              "LIST_HEAD(flashlight_list);\n"
               "static struct class *x669c_torch_class;\n"
               "static struct device *x669c_torch_dev;\n"
               "static struct class *x669c_sub_torch_class;\n"
@@ -1002,7 +1010,14 @@ jobs:
               "\tx669c_torch_level[type_idx] = val;\n"
               "\tif (tdev)\n"
               "\t\tkobject_uevent(&tdev->kobj, KOBJ_CHANGE);\n"
-              "}\n\n"
+              "}"
+          )
+          assert old_flc_top in flc, "flashlight-core.c fl_mutex anchor not found"
+          flc = flc.replace(old_flc_top, new_flc_top, 1)
+
+          old_flc_cls = "static struct class *flashlight_class;"
+          new_flc_cls = (
+              "static struct class *flashlight_class;\n\n"
               "static ssize_t x669c_torch_level_common_show(int type_idx, char *buf)\n"
               "{\n"
               "\treturn scnprintf(buf, PAGE_SIZE, \"%d\\n\", x669c_torch_level[type_idx]);\n"
