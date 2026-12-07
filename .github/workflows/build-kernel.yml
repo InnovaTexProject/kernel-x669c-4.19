@@ -2172,6 +2172,17 @@ jobs:
           rm -rf ak3/.git ak3/.github ak3/README.md
           cp kernel/out/arch/arm64/boot/Image.gz ak3/Image.gz
 
+          # Keep original compressed ramdisk (-n) during AnyKernel3 unpack/repack so 32 MiB boot_a never overflows
+          python3 - <<'PY'
+          from pathlib import Path
+          ak_core = Path("ak3/tools/ak3-core.sh")
+          txt = ak_core.read_text()
+          old = "magiskboot unpack -h $BOOTIMG"
+          new = "magiskboot unpack -n -h $BOOTIMG"
+          assert old in txt, "ak3-core.sh magiskboot unpack anchor not found"
+          ak_core.write_text(txt.replace(old, new, 1))
+          PY
+
           cat << 'SH' > ak3/anykernel.sh
           # AnyKernel3 Ramdisk Mod Script — InnovaTex X669C 4.19.325 LTS + KernelSU-Next
           properties() { '
@@ -2186,13 +2197,13 @@ jobs:
 
           block=boot;
           is_slot_device=1;
-          ramdisk_compression=auto;
+          ramdisk_compression=none;
           patch_vbmeta_flag=auto;
 
           . tools/ak3-core.sh;
 
-          dump_boot;
-          write_boot;
+          split_boot;
+          NO_MAGISK_CHECK=1 flash_boot;
           SH
 
           mkdir -p dist
