@@ -792,7 +792,7 @@ jobs:
           #     Eliminates first-tap/volume-bar/UI cold-ramp delay across ALL apps!
           #     - Fast ramp-up: default 500us (capped <=1000us) so CPU boosts immediately on demand
           #     - Smooth coasting: default 25000us (20ms floor) so CPU doesn't drop to 400MHz in 1ms!
-          su_path = Path("kernel/sched/cpufreq_schedutil.c")
+          su_path = Path("kernel/kernel/sched/cpufreq_schedutil.c")
           su = su_path.read_text()
           old_su_init = (
               "\ttunables->up_rate_limit_us = cpufreq_policy_transition_delay_us(policy);\n"
