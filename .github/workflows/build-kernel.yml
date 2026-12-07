@@ -321,6 +321,23 @@ jobs:
           pdisp_path.write_text(pdisp)
           print("[OK] Fixed X669C atag,videolfb struct offset (+4B tran_ext) & primary_display NULL guard")
 
+          # 3k. Fix Build #19 t=11.49s crash in tcpci_event.c (ERR_PTR(-ENODEV) passed to power_supply_get_property)
+          tcpc_ev_path = Path("kernel/drivers/misc/mediatek/typec/tcpc/tcpci_event.c")
+          tcpc_ev = tcpc_ev_path.read_text()
+          old_psy = (
+              "\trv = power_supply_get_property(tcpc->chg_psy,\n"
+              "\t\tPOWER_SUPPLY_PROP_USB_TYPE, &val);"
+          )
+          new_psy = (
+              "\trv = IS_ERR_OR_NULL(tcpc->chg_psy) ? -ENODEV :\n"
+              "\t\tpower_supply_get_property(tcpc->chg_psy,\n"
+              "\t\t\tPOWER_SUPPLY_PROP_USB_TYPE, &val);"
+          )
+          assert old_psy in tcpc_ev, "tcpci_event.c chg_psy anchor not found"
+          tcpc_ev = tcpc_ev.replace(old_psy, new_psy, 1)
+          tcpc_ev_path.write_text(tcpc_ev)
+          print("[OK] Guarded IS_ERR_OR_NULL(tcpc->chg_psy) in tcpci_event.c")
+
           # 4. Fix Clang 18 -Werror,-Wstrict-prototypes in mtk-auddrv-afe.c
           afe_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-afe.c")
           afe = afe_path.read_text()
@@ -514,6 +531,30 @@ jobs:
         run: |
           cd kernel
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
+          python3 - << 'PY'
+          from pathlib import Path
+          # Resolve built-in arm64 sys_call_table directly when CONFIG_KALLSYMS_ALL=n
+          sth_path = Path("drivers/kernelsu/hook/syscall_table_hook.c")
+          sth = sth_path.read_text()
+          anchor = (
+              "\tksu_sth_syscall_table =\n"
+              "\t\t(ksu_syscall_fn_t *)ksu_resolve_symbol_for_functable_hook(\n"
+              '\t\t\t"sys_call_table");'
+          )
+          patch = (
+              anchor + "\n"
+              "#ifdef CONFIG_ARM64\n"
+              "\tif (!ksu_sth_syscall_table) {\n"
+              "\t\textern const void * const sys_call_table[];\n"
+              "\t\tksu_sth_syscall_table = (ksu_syscall_fn_t *)sys_call_table;\n"
+              "\t}\n"
+              "#endif"
+          )
+          assert anchor in sth, "syscall_table_hook.c anchor not found"
+          sth = sth.replace(anchor, patch, 1)
+          sth_path.write_text(sth)
+          print("[OK] Patched KernelSU-Next syscall_table_hook.c with direct arm64 sys_call_table fallback")
+          PY
           ls -la drivers/kernelsu
           grep -n kernelsu drivers/Makefile drivers/Kconfig
 
@@ -531,6 +572,8 @@ jobs:
       - name: Compile Linux 4.19.325 LTS Image.gz
         run: |
           cd kernel
+          export KBUILD_BUILD_USER=Fariz
+          export KBUILD_BUILD_HOST=InnovaTex
           COMMON_FLAGS="ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
           make -j"$(nproc)" $COMMON_FLAGS Image.gz Image
           ls -lh out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz
