@@ -245,7 +245,8 @@ jobs:
           new_otg = (
               "\tg_x669c_otg_active = en;\n"
               "\tif (en) {\n"
-              "\t\tdev_info(bq->dev, \"X669C AW32257 OTG 5V Boost ON (stock sequence)\\n\");\n"
+              "\t\tdev_info(bq->dev, \"X669C AW32257 OTG 5V Boost ON (stock sequence, STAT LED off)\\n\");\n"
+              "\t\tbq24158_field_write(bq, F_EN_STAT, 0);\n"
               "\t\tbq24158_field_write(bq, F_CE, 1);\n"
               "\t\tbq24158_field_write(bq, F_HZ_MODE, 0);\n"
               "\t\tbq24158_field_write(bq, F_OTG_PL, 0);\n"
@@ -259,6 +260,7 @@ jobs:
               "\t\tbq24158_field_write(bq, F_CE, 0);\n"
               "\t\tbq24158_field_write(bq, F_HZ_MODE, 0);\n"
               "\t\tbq24158_field_write(bq, F_OPA_MODE, 0);\n"
+              "\t\tbq24158_field_write(bq, F_EN_STAT, 1);\n"
               "\t}"
           )
           assert old_otg in bq, "bq24158_v1 enable_otg anchor not found"
@@ -281,6 +283,33 @@ jobs:
           )
           assert old_bqp in bq, "bq24158_v1 online prop anchor not found"
           bq = bq.replace(old_bqp, new_bqp, 1)
+          old_bqs = "\tcase POWER_SUPPLY_PROP_STATUS:\n\t\tif (!state.power_good)"
+          new_bqs = (
+              "\tcase POWER_SUPPLY_PROP_STATUS:\n"
+              "\t\tif (g_x669c_otg_active) {\n"
+              "\t\t\tval->intval = POWER_SUPPLY_STATUS_DISCHARGING;\n"
+              "\t\t\tbreak;\n"
+              "\t\t}\n"
+              "\t\tif (!state.power_good)"
+          )
+          assert old_bqs in bq, "bq24158_v1 status prop anchor not found"
+          bq = bq.replace(old_bqs, new_bqs, 1)
+          old_bqut = "\tcase POWER_SUPPLY_PROP_USB_TYPE:\n\t\tval->intval = bq24158_get_charger_type(bq);"
+          new_bqut = (
+              "\tcase POWER_SUPPLY_PROP_USB_TYPE:\n"
+              "\t\tval->intval = g_x669c_otg_active ? POWER_SUPPLY_USB_TYPE_UNKNOWN : bq24158_get_charger_type(bq);"
+          )
+          assert old_bqut in bq, "bq24158_v1 usb_type prop anchor not found"
+          bq = bq.replace(old_bqut, new_bqut, 1)
+          old_kwdt = "\tdev_dbg(bq->dev, \"%s\\n\", __func__);\n\treturn bq24158_field_write(bq, F_TMR_RST_OTG, 0x1);"
+          new_kwdt = (
+              "\tdev_dbg(bq->dev, \"%s\\n\", __func__);\n"
+              "\tif (g_x669c_otg_active)\n"
+              "\t\tbq24158_field_write(bq, F_EN_STAT, 0);\n"
+              "\treturn bq24158_field_write(bq, F_TMR_RST_OTG, 0x1);"
+          )
+          assert old_kwdt in bq, "bq24158_v1 kick_wdt anchor not found"
+          bq = bq.replace(old_kwdt, new_kwdt, 1)
           bq_path.write_text(bq)
 
           # Suppress fake "Charging" status in Android when AW32257 5V OTG boost is active!
@@ -633,7 +662,7 @@ jobs:
                   "        default: break;\n"
                   "        }\n"
                   "        if (!pcode || (x669c_gest_mask & req_bit) == 0) {\n"
-                  "            FTS_DEBUG(\"X669C ignore disabled gesture_id=0x%02x (mask=0x%x)\", gesture->gesture_id, x669c_gest_mask);\n"
+                  "            FTS_INFO(\"X669C ignore disabled gesture_id=0x%02x (mask=0x%x)\", gesture->gesture_id, x669c_gest_mask);\n"
                   "            return 1;\n"
                   "        }\n"
                   "        x669c_gest_pending = pcode;\n"
@@ -747,8 +776,88 @@ jobs:
           )
           assert old_irqh in fts_core, "focaltech_core.c fts_irq_handler anchor not found"
           fts_core = fts_core.replace(old_irqh, new_irqh, 1)
-          # Keep normal IRQF_TRIGGER_FALLING (without IRQF_NO_SUSPEND) so enable_irq_wake() wakes AP cleanly
-          # before resume_device_irqs(), preventing touch_event_handler spi_sync() deadlock while spi2 IRQ is masked.
+          # Keep normal IRQF_TRIGGER_FALLING (without IRQF_NO_SUSPEND) so enable_irq_wake() wakes AP cleanly,
+          # register device_init_wakeup(&spi->dev, true) so pm_wakeup_event() actually holds a wake source,
+          # and sync touch_event_handler with fts_pm_resume() so spi_sync() runs AFTER mtk_spi_resume()!
+          fts_hdr_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_core.h")
+          fts_hdr = fts_hdr_path.read_text()
+          old_fhs = "    bool suspended;\n"
+          new_fhs = "    bool suspended;\n    bool pm_suspended;\n    wait_queue_head_t pm_wq;\n"
+          assert old_fhs in fts_hdr, "focaltech_core.h suspended anchor not found"
+          fts_hdr_path.write_text(fts_hdr.replace(old_fhs, new_fhs, 1))
+
+          old_pwq = "    init_waitqueue_head(&ts_data->ts_waitqueue);"
+          new_pwq = "    init_waitqueue_head(&ts_data->ts_waitqueue);\n    init_waitqueue_head(&ts_data->pm_wq);"
+          assert old_pwq in fts_core, "focaltech_core.c pm_wq init anchor not found"
+          fts_core = fts_core.replace(old_pwq, new_pwq, 1)
+
+          old_trun = "        set_current_state(TASK_RUNNING);\n"
+          new_trun = (
+              "        set_current_state(TASK_RUNNING);\n"
+              "        if (READ_ONCE(ts_data->pm_suspended))\n"
+              "            wait_event_timeout(ts_data->pm_wq, !READ_ONCE(ts_data->pm_suspended), msecs_to_jiffies(1500));\n"
+          )
+          assert old_trun in fts_core, "focaltech_core.c touch_event_handler anchor not found"
+          fts_core = fts_core.replace(old_trun, new_trun, 1)
+
+          old_wdev = "    ts_data->dev = &spi->dev;"
+          new_wdev = "    ts_data->dev = &spi->dev;\n    device_init_wakeup(&spi->dev, true);"
+          assert old_wdev in fts_core, "focaltech_core.c dev wakeup init anchor not found"
+          fts_core = fts_core.replace(old_wdev, new_wdev, 1)
+
+          old_sdrv = (
+              "static struct spi_driver fts_ts_driver = {\n"
+              "    .probe = fts_ts_probe,\n"
+              "    .remove = fts_ts_remove,\n"
+              "    .driver = {\n"
+              "        .name = FTS_DRIVER_NAME,\n"
+              "        .owner = THIS_MODULE,\n"
+              "        .of_match_table = of_match_ptr(fts_dt_match),\n"
+              "    },\n"
+              "    .id_table = fts_ts_id,\n"
+              "};"
+          )
+          new_sdrv = (
+              "#ifdef CONFIG_PM_SLEEP\n"
+              "static int fts_pm_suspend(struct device *dev)\n"
+              "{\n"
+              "    struct fts_ts_data *ts_data = dev_get_drvdata(dev);\n"
+              "    if (ts_data) {\n"
+              "        WRITE_ONCE(ts_data->pm_suspended, true);\n"
+              "        smp_wmb();\n"
+              "    }\n"
+              "    return 0;\n"
+              "}\n\n"
+              "static int fts_pm_resume(struct device *dev)\n"
+              "{\n"
+              "    struct fts_ts_data *ts_data = dev_get_drvdata(dev);\n"
+              "    if (ts_data) {\n"
+              "        WRITE_ONCE(ts_data->pm_suspended, false);\n"
+              "        smp_wmb();\n"
+              "        wake_up_all(&ts_data->pm_wq);\n"
+              "    }\n"
+              "    return 0;\n"
+              "}\n\n"
+              "static const struct dev_pm_ops fts_pm_ops = {\n"
+              "    SET_SYSTEM_SLEEP_PM_OPS(fts_pm_suspend, fts_pm_resume)\n"
+              "};\n"
+              "#endif\n\n"
+              "static struct spi_driver fts_ts_driver = {\n"
+              "    .probe = fts_ts_probe,\n"
+              "    .remove = fts_ts_remove,\n"
+              "    .driver = {\n"
+              "        .name = FTS_DRIVER_NAME,\n"
+              "        .owner = THIS_MODULE,\n"
+              "#ifdef CONFIG_PM_SLEEP\n"
+              "        .pm = &fts_pm_ops,\n"
+              "#endif\n"
+              "        .of_match_table = of_match_ptr(fts_dt_match),\n"
+              "    },\n"
+              "    .id_table = fts_ts_id,\n"
+              "};"
+          )
+          assert old_sdrv in fts_core, "focaltech_core.c fts_ts_driver anchor not found"
+          fts_core = fts_core.replace(old_sdrv, new_sdrv, 1)
           fts_core_path.write_text(fts_core)
           print("[OK] Enabled Focaltech_Touch_FT8057 + clean SPI PM wake sync")
 
