@@ -280,7 +280,55 @@ jobs:
           assert ld_s != -1 and ld_e != -1 and ld_e > ld_s, "mtk_leds_drv.c TCT limit block not found"
           ldrv = ldrv[:ld_s] + "static unsigned int limit = 255;\n" + ldrv[ld_e + len("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING"):]
           leds_drv_path.write_text(ldrv)
-          print("[OK] Restored standard Linux enum led_brightness & mtk_leds_drv.c limit=255")
+
+          # Fix broken TCL #if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING) in mt6765/mtk_leds.c:
+          # TCL wrapped disp_aal_notify_backlight_changed() inside that #if with NO #else,
+          # completely breaking the brightness slider whenever TCT_FEATURE_BACKLIGHT_MAPPING=n!
+          mtk_leds_path = Path("kernel/drivers/misc/mediatek/leds/mt6765/mtk_leds.c")
+          mleds = mtk_leds_path.read_text()
+          aal_s = mleds.find("#if  defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING)")
+          aal_e = mleds.find("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING", aal_s)
+          assert aal_s != -1 and aal_e != -1 and aal_e > aal_s, "mtk_leds.c TCT AAL backlight block not found"
+          std_aal = (
+              "\t\t\tdisp_aal_notify_backlight_changed((((1 <<\n"
+              "\t\t\t\t\tMT_LED_INTERNAL_LEVEL_BIT_CNT)\n"
+              "\t\t\t\t\t\t\t    - 1) * level +\n"
+              "\t\t\t\t\t\t\t   127) / 255);\n"
+          )
+          mleds = mleds[:aal_s] + std_aal + mleds[aal_e + len("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING"):]
+          mtk_leds_path.write_text(mleds)
+          print("[OK] Restored standard Linux enum led_brightness, limit=255 & mtk_leds.c AAL backlight notify")
+
+          # 3i-b. Wire X669C Transsion Silead SPI Fingerprint driver (drivers/tran_fp -> /dev/silead_fp)
+          import shutil
+          fp_dst = Path("kernel/drivers/input/fingerprint/tran_fp")
+          if fp_dst.exists():
+              shutil.rmtree(fp_dst)
+          shutil.copytree("drivers/tran_fp", fp_dst)
+          fp_mk = Path("kernel/drivers/input/fingerprint/Makefile")
+          fp_mk_txt = fp_mk.read_text()
+          if "CONFIG_TRAN_FINGERPRINT" not in fp_mk_txt:
+              fp_mk_txt += "\nobj-$(CONFIG_TRAN_FINGERPRINT) += tran_fp/\n"
+              fp_mk.write_text(fp_mk_txt)
+          fp_kc = Path("kernel/drivers/input/fingerprint/Kconfig")
+          fp_kc_txt = fp_kc.read_text()
+          if "config TRAN_FINGERPRINT" not in fp_kc_txt:
+              tran_kc = (
+                  "\nconfig TRAN_FINGERPRINT\n"
+                  '\tbool "Transsion Silead/Goodix SPI Fingerprint driver (X669C)"\n'
+                  "\tdefault n\n"
+                  "\nconfig TRAN_FP_DRV_MODE_SPI\n"
+                  '\tbool "Transsion Fingerprint SPI mode"\n'
+                  "\tdepends on TRAN_FINGERPRINT\n"
+                  "\tdefault y\n"
+              )
+              if "endmenu" in fp_kc_txt:
+                  idx_em = fp_kc_txt.rfind("endmenu")
+                  fp_kc_txt = fp_kc_txt[:idx_em] + tran_kc + "\n" + fp_kc_txt[idx_em:]
+              else:
+                  fp_kc_txt += tran_kc
+              fp_kc.write_text(fp_kc_txt)
+          print("[OK] Integrated Transsion tran_fp (Silead SPI0 -> /dev/silead_fp)")
 
           # 3j. Fix X669C Transsion LK chosen/atag,videolfb 4-byte offset (Build #13 pstore root cause!):
           #     X669C LK writes an extra u32 (0x9c) at offset 0x0c between islcmfound and fps,
@@ -591,6 +639,35 @@ jobs:
           sth = sth.replace(anchor, patch, 1)
           sth_path.write_text(sth)
           print("[OK] Patched KernelSU-Next syscall_table_hook.c with direct arm64 sys_call_table fallback")
+
+          # Hook sys_reboot in kernel/reboot.c for KernelSU-Next supercall fd handshake!
+          # In CONFIG_KSU_SYSCALL_TABLE_HOOK mode, KSU_KPROBES_HOOK is not defined so
+          # ksu_supercalls_init() does NOT register reboot_kp — without this hook,
+          # KernelSU-Next Manager v3.x cannot open the anon_ksu fd via reboot(KSU_INSTALL_MAGIC1).
+          rb_path = Path("kernel/reboot.c")
+          rb = rb_path.read_text()
+          rb_anchor = (
+              "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,\n"
+              "\t\tvoid __user *, arg)\n"
+              "{\n"
+              "\tstruct pid_namespace *pid_ns = task_active_pid_ns(current);\n"
+              "\tchar buffer[256];\n"
+              "\tint ret = 0;"
+          )
+          rb_patch = (
+              "#ifdef CONFIG_KSU\n"
+              "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,\n"
+              "\t\t\t\t void __user **arg);\n"
+              "#endif\n"
+              + rb_anchor + "\n\n"
+              "#ifdef CONFIG_KSU\n"
+              "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
+              "#endif"
+          )
+          assert rb_anchor in rb, "kernel/reboot.c SYSCALL_DEFINE4(reboot) anchor not found"
+          rb = rb.replace(rb_anchor, rb_patch, 1)
+          rb_path.write_text(rb)
+          print("[OK] Hooked ksu_handle_sys_reboot() in kernel/reboot.c for KernelSU-Next Manager v3.x")
           PY
           ls -la drivers/kernelsu
           grep -n kernelsu drivers/Makefile drivers/Kconfig
@@ -632,12 +709,16 @@ jobs:
               b"rt1711h_check_revision",
               b"ft8057_hdp_dsi_vdo_skw_skw_x669c",
               b"lcd_ic_ft8057",
+              b"x669c_lcd_bias",
               b"focaltech,fts",
               b"focaltech_ts_fw.bin",
+              b"silead_fp",
+              b"tran_fp_probe",
               b"Trustonic",
               b"mobicore-user",
               b"mtk_charger",
               b"kernelsu",
+              b"sys_reboot: ksu_set_manager_appid",
               b"rt2800usb",
           ]
           forbidden = [
