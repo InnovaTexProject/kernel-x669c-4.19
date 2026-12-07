@@ -341,10 +341,10 @@ jobs:
           # 3l. Clean branding in both linux_banner & /proc/version: "(InnovaTexProject)" without '@'
           ver_path = Path("kernel/init/version.c")
           ver = ver_path.read_text()
-          old_b1 = '" (" LINUX_COMPILE_BY "@"\n\tLINUX_COMPILE_HOST ")"'
+          old_b1 = '" (" LINUX_COMPILE_BY "@"\n\tLINUX_COMPILE_HOST ") ("'
           old_b2 = '" (" LINUX_COMPILE_BY "@" LINUX_COMPILE_HOST ")"'
           assert old_b1 in ver and old_b2 in ver, "init/version.c banner anchors not found"
-          ver = ver.replace(old_b1, '" (InnovaTexProject)"', 1)
+          ver = ver.replace(old_b1, '" (InnovaTexProject) ("', 1)
           ver = ver.replace(old_b2, '" (InnovaTexProject)"', 1)
           ver_path.write_text(ver)
           print("[OK] Set linux_banner & /proc/version branding to (InnovaTexProject)")
