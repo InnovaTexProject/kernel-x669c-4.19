@@ -178,9 +178,14 @@ jobs:
           print("[OK] Patched drivers/power/supply/bq24158_v1.c for X669C awinic,aw32257 (6 safety fixes)")
 
           # 3h. Wire Focaltech_Touch_FT8057 to load X669C's own /vendor/firmware/focaltech_ts_fw.bin
-          #     AND enable DT2W (FTS_GESTURE_EN=1 + /proc/gesture_function & /proc/gesture_state)!
+          #     Disable 90Hz FTS_DEBUG_EN printk storm (fixes UI/slider/vol stutter!)
+          #     AND enable DT2W (FTS_GESTURE_EN=1 + KEY_WAKEUP + /proc/gesture_function & /proc/gesture_state)!
           fts_cfg_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_config.h")
           fts_cfg = fts_cfg_path.read_text()
+          old_dbg = "#define FTS_DEBUG_EN                            1"
+          new_dbg = "#define FTS_DEBUG_EN                            0"
+          assert old_dbg in fts_cfg, "FTS_DEBUG_EN anchor not found"
+          fts_cfg = fts_cfg.replace(old_dbg, new_dbg, 1)
           old_esd = "#define FTS_ESDCHECK_EN                         1"
           new_esd = "#define FTS_ESDCHECK_EN                         0"
           assert old_esd in fts_cfg, "FTS_ESDCHECK_EN anchor not found"
@@ -193,10 +198,14 @@ jobs:
 
           fts_gest_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_gesture.c")
           fts_g = fts_gest_path.read_text()
+          old_kgu = "#define KEY_GESTURE_U                           KEY_U"
+          new_kgu = "#define KEY_GESTURE_U                           KEY_WAKEUP"
+          assert old_kgu in fts_g, "KEY_GESTURE_U anchor not found"
+          fts_g = fts_g.replace(old_kgu, new_kgu, 1)
           if "x669c_fts_gesture_enabled" not in fts_g:
               proc_code = (
                   "\n#include <linux/proc_fs.h>\n"
-                  "int x669c_fts_gesture_enabled = 0;\n"
+                  "int x669c_fts_gesture_enabled = 1;\n"
                   "EXPORT_SYMBOL(x669c_fts_gesture_enabled);\n"
                   "static struct proc_dir_entry *x669c_gest_func_proc;\n"
                   "static struct proc_dir_entry *x669c_gest_state_proc;\n\n"
@@ -213,10 +222,11 @@ jobs:
                   "\tif (copy_from_user(kbuf, buf, n))\n"
                   "\t\treturn -EFAULT;\n"
                   "\tkbuf[n] = '\\0';\n"
-                  "\tif (strstr(kbuf, \"cc:1\") || strstr(kbuf, \"all:1\") || kbuf[0] == '1') {\n"
+                  "\tpr_info(\"[FTS_TS] x669c gesture proc write: '%s'\\n\", kbuf);\n"
+                  "\tif (strstr(kbuf, \"cc:1\") || strstr(kbuf, \"all:1\") || strstr(kbuf, \"on\") || kbuf[0] == '1') {\n"
                   "\t\tx669c_fts_gesture_enabled = 1;\n"
                   "\t\tif (fts_data) fts_data->gesture_support = ENABLE;\n"
-                  "\t} else if (strstr(kbuf, \"cc:0\") || strstr(kbuf, \"all:0\") || kbuf[0] == '0') {\n"
+                  "\t} else if (strstr(kbuf, \"cc:0\") || strstr(kbuf, \"all:0\") || strstr(kbuf, \"off\") || kbuf[0] == '0') {\n"
                   "\t\tx669c_fts_gesture_enabled = 0;\n"
                   "\t\tif (fts_data) fts_data->gesture_support = DISABLE;\n"
                   "\t}\n"
@@ -235,12 +245,13 @@ jobs:
               assert g_sysfs in fts_g, "fts_create_gesture_sysfs anchor not found"
               fts_g = fts_g.replace(
                   g_sysfs,
-                  g_sysfs + '\n    x669c_gest_func_proc = proc_create("gesture_function", 0666, NULL, &x669c_gest_fops);\n'
+                  g_sysfs + '\n    ts_data->gesture_support = x669c_fts_gesture_enabled ? ENABLE : DISABLE;\n'
+                  '    x669c_gest_func_proc = proc_create("gesture_function", 0666, NULL, &x669c_gest_fops);\n'
                   '    x669c_gest_state_proc = proc_create("gesture_state", 0666, NULL, &x669c_gest_fops);',
                   1,
               )
               fts_gest_path.write_text(fts_g)
-          print("[OK] Enabled FT8057 DT2W (FTS_GESTURE_EN=1 + /proc/gesture_function)")
+          print("[OK] Enabled FT8057 DT2W (KEY_WAKEUP, FTS_DEBUG_EN=0, /proc/gesture_function)")
 
           fts_flash_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_flash.c")
           fts_fl = fts_flash_path.read_text()
@@ -346,6 +357,22 @@ jobs:
           )
           assert old_reg in ldrv, "mtk_leds_drv.c brightness_set anchor not found"
           ldrv = ldrv.replace(old_reg, new_reg, 1)
+          # Fix probe overwriting limit = 255 -> 4095 & lower blinding 100% LK boot backlight to calm ~31% (320/1023)
+          old_lim255 = "#else\n\tlimit = 255;\n#endif"
+          new_lim255 = "#else\n\tlimit = 4095;\n#endif"
+          assert old_lim255 in ldrv, "mtk_leds_drv.c limit=255 anchor not found"
+          ldrv = ldrv.replace(old_lim255, new_lim255, 1)
+          old_pret = "\tlimit_flag = 0;\n\tcurrent_level = 0;\n\tpr_debug\n\t    (\"last_level= %d, limit= %d, limit_flag= %d, current_level= %d\\n\",\n\t     last_level, limit, limit_flag, current_level);\n#endif\n\n\treturn 0;"
+          new_pret = (
+              "\tlimit_flag = 0;\n\tcurrent_level = 0;\n\tpr_debug\n"
+              "\t    (\"last_level= %d, limit= %d, limit_flag= %d, current_level= %d\\n\",\n"
+              "\t     last_level, limit, limit_flag, current_level);\n#endif\n\n"
+              "\t/* X669C: tame blinding 100% LK bootanimation brightness down to calm ~31% */\n"
+              "\tmt_mt65xx_led_set_cust(&cust_led_list[MT65XX_LED_TYPE_LCD], 320);\n\n"
+              "\treturn 0;"
+          )
+          assert old_pret in ldrv, "mtk_leds_drv.c probe return anchor not found"
+          ldrv = ldrv.replace(old_pret, new_pret, 1)
           leds_drv_path.write_text(ldrv)
 
           # Map 12-bit 0..4095 smoothly -> 10-bit 0..1023 for BOTH PQ and AAL backlight notify!
@@ -402,20 +429,121 @@ jobs:
           pled = pled.replace(old_pbr, new_pbr, 1)
           pmic_led_path.write_text(pled)
 
-          # Fix Speaker Audio: move mt6357-accdet to late_initcall so mt-snd-card ALWAYS claims ALSA Card 0 (pcmC0D*)!
+          # Fix Speaker Audio:
+          # (1) Move mt6357-accdet to late_initcall so mt-snd-card ALWAYS claims ALSA Card 0 (pcmC0D*)!
           accdet_path = Path("kernel/sound/soc/codecs/mt6357-accdet.c")
           acc = accdet_path.read_text()
           assert "module_init(accdet_soc_init);" in acc, "mt6357-accdet.c module_init anchor not found"
           acc = acc.replace("module_init(accdet_soc_init);", "late_initcall(accdet_soc_init);", 1)
           accdet_path.write_text(acc)
 
-          # Fix Camera sensor names so X669C camerahalserver matches s5kjn1_mipi_raw & hi556_mipi_raw!
+          # (2) X669C External Class-K Speaker Amp (1:1 from stock boot_a_backup.img @ 0xffffff8008e603d4 & 0x08e60fec):
+          #     Read extamp_gpio, extamp_mode, extamp_speech_mode from DT and pulse GPIO on Ext_Speaker_Amp_Change!
+          agpio_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-gpio.c")
+          agpio = agpio_path.read_text()
+          old_agp = "void AudDrv_GPIO_probe(void *dev)\n{\n\tint ret;\n\tint i = 0;"
+          new_agp = (
+              "static int g_x669c_extamp_gpio = -1;\n"
+              "static u32 g_x669c_extamp_mode = 1;\n"
+              "static u32 g_x669c_extamp_speech_mode = 1;\n\n"
+              "void AudDrv_GPIO_probe(void *dev)\n{\n\tint ret;\n\tint i = 0;\n"
+              "\t{\n"
+              "\t\tstruct device_node *ext_np = ((struct device *)dev)->of_node;\n"
+              "\t\tg_x669c_extamp_gpio = ext_np ? of_get_named_gpio(ext_np, \"extamp_gpio\", 0) : -ENODEV;\n"
+              "\t\tif (!gpio_is_valid(g_x669c_extamp_gpio)) {\n"
+              "\t\t\text_np = of_find_node_with_property(NULL, \"extamp_gpio\");\n"
+              "\t\t\tif (ext_np)\n"
+              "\t\t\t\tg_x669c_extamp_gpio = of_get_named_gpio(ext_np, \"extamp_gpio\", 0);\n"
+              "\t\t}\n"
+              "\t\tif (ext_np) {\n"
+              "\t\t\tif (of_property_read_u32(ext_np, \"extamp_mode\", &g_x669c_extamp_mode))\n"
+              "\t\t\t\tg_x669c_extamp_mode = 1;\n"
+              "\t\t\tif (of_property_read_u32(ext_np, \"extamp_speech_mode\", &g_x669c_extamp_speech_mode))\n"
+              "\t\t\t\tg_x669c_extamp_speech_mode = g_x669c_extamp_mode;\n"
+              "\t\t}\n"
+              "\t\tif (gpio_is_valid(g_x669c_extamp_gpio)) {\n"
+              "\t\t\tret = devm_gpio_request_one((struct device *)dev, g_x669c_extamp_gpio,\n"
+              "\t\t\t\tGPIOF_OUT_INIT_LOW, \"extamp_gpio\");\n"
+              "\t\t\tpr_info(\"X669C extamp_gpio=%d mode=%u speech=%u req=%d\\n\",\n"
+              "\t\t\t\tg_x669c_extamp_gpio, g_x669c_extamp_mode, g_x669c_extamp_speech_mode, ret);\n"
+              "\t\t} else {\n"
+              "\t\t\tpr_err(\"X669C extamp_gpio not found in DT (%d)\\n\", g_x669c_extamp_gpio);\n"
+              "\t\t}\n"
+              "\t}"
+          )
+          assert old_agp in agpio, "mtk-auddrv-gpio.c AudDrv_GPIO_probe anchor not found"
+          agpio = agpio.replace(old_agp, new_agp, 1)
+
+          old_extsel = "int AudDrv_GPIO_EXTAMP_Select(int bEnable, int mode)\n{\n\tint retval = 0;\n\n#if MT6755_PIN\n\tint extamp_mode;\n\tint i;\n\n\tmutex_lock(&gpio_request_mutex);"
+          new_extsel = (
+              "int AudDrv_GPIO_EXTAMP_Select(int bEnable, int mode)\n{\n\tint retval = 0;\n\n"
+              "#if MT6755_PIN\n\tint extamp_mode;\n\tint i;\n\n\tmutex_lock(&gpio_request_mutex);\n"
+              "\tif (gpio_is_valid(g_x669c_extamp_gpio)) {\n"
+              "\t\tif (bEnable == 1) {\n"
+              "\t\t\tint pulses = (mode == 1 && g_x669c_extamp_speech_mode > 0) ?\n"
+              "\t\t\t\tg_x669c_extamp_speech_mode : g_x669c_extamp_mode;\n"
+              "\t\t\tfor (i = 0; i < pulses; i++) {\n"
+              "\t\t\t\tgpio_set_value(g_x669c_extamp_gpio, 0);\n"
+              "\t\t\t\tudelay(1);\n"
+              "\t\t\t\tgpio_set_value(g_x669c_extamp_gpio, 1);\n"
+              "\t\t\t\tudelay(1);\n"
+              "\t\t\t}\n"
+              "\t\t} else {\n"
+              "\t\t\tgpio_set_value(g_x669c_extamp_gpio, 0);\n"
+              "\t\t\tudelay(500);\n"
+              "\t\t}\n"
+              "\t\tmutex_unlock(&gpio_request_mutex);\n"
+              "\t\treturn 0;\n"
+              "\t}"
+          )
+          assert old_extsel in agpio, "mtk-auddrv-gpio.c AudDrv_GPIO_EXTAMP_Select anchor not found"
+          agpio = agpio.replace(old_extsel, new_extsel, 1)
+          agpio_path.write_text(agpio)
+
+          # (3) Inject X669C 1:1 OCP81375 Dual-Channel Flashlight driver (5-0063 + ocp81375hwen_high/low pinctrl)
+          import shutil as _sh
+          _sh.copyfile("drivers/flashlights_ocp81375/flashlights-ocp81375.c",
+                       "kernel/drivers/misc/mediatek/flashlight/flashlights-ocp81375.c")
+          fl_mk = Path("kernel/drivers/misc/mediatek/flashlight/Makefile")
+          fl_mk_txt = fl_mk.read_text()
+          if "CONFIG_MTK_FLASHLIGHT_OCP81375" not in fl_mk_txt:
+              fl_mk_txt += "\nobj-$(CONFIG_MTK_FLASHLIGHT_OCP81375) += flashlights-ocp81375.o\n"
+              fl_mk.write_text(fl_mk_txt)
+          fl_kc = Path("kernel/drivers/misc/mediatek/flashlight/Kconfig")
+          fl_kc_txt = fl_kc.read_text()
+          if "config MTK_FLASHLIGHT_OCP81375" not in fl_kc_txt:
+              fl_kc_txt += (
+                  "\nconfig MTK_FLASHLIGHT_OCP81375\n"
+                  '\ttristate "Mediatek flashlight with driver IC (OCP81375)"\n'
+                  "\tdepends on MTK_FLASHLIGHT\n"
+                  "\tdefault n\n"
+              )
+              fl_kc.write_text(fl_kc_txt)
+
+          # (4) Fix Camera sensor names AND orderedSearchList mismatch so X669C camerahalserver finds s5kjn1_mipi_raw & hi556_mipi_raw!
           kdi_path = Path("kernel/drivers/misc/mediatek/imgsensor/inc/kd_imgsensor.h")
           kdi = kdi_path.read_text()
           assert '"tsppsnp1082_s5kjn1_mipi_raw"' in kdi and '"ewypc5319_hi556_mipi_raw"' in kdi, "kd_imgsensor.h camera names not found"
           kdi = kdi.replace('"tsppsnp1082_s5kjn1_mipi_raw"', '"s5kjn1_mipi_raw"', 1)
           kdi = kdi.replace('"ewypc5319_hi556_mipi_raw"', '"hi556_mipi_raw"', 1)
           kdi_path.write_text(kdi)
+
+          imgs_path = Path("kernel/drivers/misc/mediatek/imgsensor/src/common/v1/imgsensor.c")
+          imgs = imgs_path.read_text()
+          old_osl = "\t\t\tget_search_list = false;\n\t\t}\n\t\tkfree(psensor_list);"
+          new_osl = (
+              "\t\t\tif (i == 0) {\n"
+              "\t\t\t\t/* X669C: CONFIG names have TCL prefix while kdSensorList uses X669C HAL names */\n"
+              "\t\t\t\tfor (j = 0; j < MAX_NUM_OF_SUPPORT_SENSOR && pSensorList[j].init != NULL; j++) {\n"
+              "\t\t\t\t\torderedSearchList[i++] = j;\n"
+              "\t\t\t\t\tpr_info(\"X669C camera fallback add [%d] = %s\\n\", j, pSensorList[j].name);\n"
+              "\t\t\t\t}\n"
+              "\t\t\t}\n"
+              "\t\t\tget_search_list = false;\n\t\t}\n\t\tkfree(psensor_list);"
+          )
+          assert old_osl in imgs, "imgsensor.c orderedSearchList anchor not found"
+          imgs = imgs.replace(old_osl, new_osl, 1)
+          imgs_path.write_text(imgs)
 
           # Kill 90fps kernel WARN_ON stack-trace storm in fpsgo xgf.c (fixes PIN lag & volume button delay!)
           xgf_path = Path("kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/xgf.c")

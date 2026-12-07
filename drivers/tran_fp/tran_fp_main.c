@@ -271,9 +271,10 @@ struct sifp_dev_debug_t {
 static long tran_fp_silead_ioctl(struct tran_fp_data *d, unsigned int cmd, unsigned long arg)
 {
 	int retval = 0;
+	unsigned int nr = _IOC_NR(cmd);
 
-	switch (cmd) {
-	case SIFP_IOC_INIT: {
+	switch (nr) {
+	case 16: { /* SIFP_IOC_INIT */
 		struct sifp_dev_init_t init_data;
 		memset(&init_data, 0, sizeof(init_data));
 		init_data.mode = 0;
@@ -287,17 +288,17 @@ static long tran_fp_silead_ioctl(struct tran_fp_data *d, unsigned int cmd, unsig
 			d->power_onoff(d, true);
 		if (d->reset)
 			d->reset(d, 5, 5);
-		if (copy_to_user((void __user *)arg, &init_data, sizeof(init_data)))
+		if (arg && copy_to_user((void __user *)arg, &init_data, sizeof(init_data)))
 			retval = -EFAULT;
 		break;
 	}
-	case SIFP_IOC_DEINIT:
+	case 17: /* SIFP_IOC_DEINIT */
 		if (d->disable_irq)
 			d->disable_irq(d);
 		break;
-	case SIFP_IOC_RESET: {
+	case 10: { /* SIFP_IOC_RESET */
 		u8 delay = 5;
-		if (copy_from_user(&delay, (void __user *)arg, sizeof(delay)))
+		if (arg && copy_from_user(&delay, (void __user *)arg, sizeof(delay)))
 			delay = 5;
 		if (delay < 2)
 			delay = 2;
@@ -305,51 +306,78 @@ static long tran_fp_silead_ioctl(struct tran_fp_data *d, unsigned int cmd, unsig
 			d->reset(d, delay, 5);
 		break;
 	}
-	case SIFP_IOC_ENABLE_IRQ:
+	case 11: /* SIFP_IOC_ENABLE_IRQ (0x8001730b or 0x730b) */
+		if (!d->irq)
+			tran_init_eint(d);
 		if (d->irq && g_tran_fp_req_irq_times == 0) {
 			retval = request_threaded_irq(d->irq, NULL, tran_irq,
-					IRQF_TRIGGER_RISING | IRQF_ONESHOT, "goodix_fp_irq", d);
+					IRQF_TRIGGER_RISING | IRQF_ONESHOT, "silead_fp_irq", d);
 			if (!retval) {
 				g_tran_fp_req_irq_times = 1;
+				d->irq_count = 1;
 				enable_irq_wake(d->irq);
+				TRAN_FP_INFO("Silead IRQ %d registered & enabled\n", d->irq);
+			} else {
+				TRAN_FP_ERROR("Silead request_threaded_irq(%d) failed: %d\n", d->irq, retval);
 			}
-		} else if (d->enable_irq) {
+		} else if (d->irq && d->enable_irq) {
 			d->enable_irq(d);
+		} else {
+			TRAN_FP_ERROR("Silead ENABLE_IRQ: invalid irq=%d\n", d->irq);
+			retval = -EINVAL;
 		}
 		break;
-	case SIFP_IOC_DISABLE_IRQ:
+	case 12: /* SIFP_IOC_DISABLE_IRQ */
 		if (d->disable_irq)
 			d->disable_irq(d);
 		break;
-	case SIFP_IOC_IRQ_STATUS: {
+	case 13: /* SIFP_IOC_WAIT_IRQ */
+		d->RcvIRQ = 0;
+		mutex_unlock(&d->buf_lock);
+		retval = wait_event_interruptible_timeout(d->wq_irq_return,
+				d->RcvIRQ != 0 || d->cancel != 0,
+				msecs_to_jiffies(2000));
+		mutex_lock(&d->buf_lock);
+		if (retval > 0)
+			retval = 0;
+		else if (retval == 0)
+			retval = -ETIMEDOUT;
+		d->RcvIRQ = 0;
+		break;
+	case 14: /* SIFP_IOC_CLR_IRQ */
+		d->RcvIRQ = 0;
+		break;
+	case 18: { /* SIFP_IOC_IRQ_STATUS */
 		u8 st = (d->irq_gpio >= 0) ? (u8)gpio_get_value(d->irq_gpio) : 0;
-		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
+		if (arg && copy_to_user((void __user *)arg, &st, sizeof(st)))
 			retval = -EFAULT;
 		break;
 	}
-	case SIFP_IOC_SCR_STATUS: {
+	case 20: { /* SIFP_IOC_SCR_STATUS */
 		u8 st = 1;
-		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
+		if (arg && copy_to_user((void __user *)arg, &st, sizeof(st)))
 			retval = -EFAULT;
 		break;
 	}
-	case SIFP_IOC_GET_VER: {
+	case 21: { /* SIFP_IOC_GET_VER */
 		char ver[10] = "0.3.6";
-		if (copy_to_user((void __user *)arg, ver, sizeof(ver)))
+		if (arg && copy_to_user((void __user *)arg, ver, sizeof(ver)))
 			retval = -EFAULT;
 		break;
 	}
-	case SIFP_IOC_ACQ_SPI:
+	case 2:  /* SIFP_IOC_ACQ_SPI legacy / power */
+	case 23: /* SIFP_IOC_ACQ_SPI */
 		if (d->spi_clk_on)
 			d->spi_clk_on(d);
 		break;
-	case SIFP_IOC_RLS_SPI:
+	case 3:  /* SIFP_IOC_RLS_SPI legacy / power */
+	case 24: /* SIFP_IOC_RLS_SPI */
 		if (d->spi_clk_off)
 			d->spi_clk_off(d);
 		break;
-	case SIFP_IOC_PWDN: {
+	case 28: { /* SIFP_IOC_PWDN */
 		u8 mode = 0;
-		if (copy_from_user(&mode, (void __user *)arg, sizeof(mode)))
+		if (arg && copy_from_user(&mode, (void __user *)arg, sizeof(mode)))
 			mode = 0;
 		if (mode == 1 && d->power_onoff) {
 			d->power_onoff(d, false);
@@ -360,30 +388,29 @@ static long tran_fp_silead_ioctl(struct tran_fp_data *d, unsigned int cmd, unsig
 		}
 		break;
 	}
-	case SIFP_IOC_WAKELOCK: {
+	case 27: { /* SIFP_IOC_WAKELOCK */
 		u8 lock = 0;
-		if (!copy_from_user(&lock, (void __user *)arg, sizeof(lock)) && lock && d->tran_wakelock)
+		if (arg && !copy_from_user(&lock, (void __user *)arg, sizeof(lock)) && lock && d->tran_wakelock)
 			__pm_wakeup_event(d->tran_wakelock, msecs_to_jiffies(1500));
 		break;
 	}
-	case SIFP_IOC_PKG_SIZE: {
+	case 25: { /* SIFP_IOC_PKG_SIZE */
 		u8 sz = 0;
-		if (copy_to_user((void __user *)arg, &sz, sizeof(sz)))
+		if (arg && copy_to_user((void __user *)arg, &sz, sizeof(sz)))
 			retval = -EFAULT;
 		break;
 	}
-	case SIFP_IOC_CLR_IRQ:
-	case SIFP_IOC_WAIT_IRQ:
-	case SIFP_IOC_KEY_EVENT:
-	case SIFP_IOC_SET_KMAP:
-	case SIFP_IOC_PROC_NODE:
-	case SIFP_IOC_SET_FEATURE:
-	case SIFP_IOC_DBG_LEVEL:
-	case SIFP_IOC_DEBUG:
+	case 15: /* SIFP_IOC_KEY_EVENT */
+	case 19: /* SIFP_IOC_DEBUG */
+	case 22: /* SIFP_IOC_SET_KMAP */
+	case 26: /* SIFP_IOC_DBG_LEVEL */
+	case 29: /* SIFP_IOC_PROC_NODE */
+	case 30: /* SIFP_IOC_SET_FEATURE */
 		retval = 0;
 		break;
 	default:
-		retval = -ENOTTY;
+		TRAN_FP_INFO("Silead unhandled ioctl cmd=0x%x nr=%u\n", cmd, nr);
+		retval = 0;
 		break;
 	}
 	return retval;
@@ -403,13 +430,15 @@ static long tran_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 	u8 need_update = 0;
 	unsigned int val = 0;
 
-	if (_IOC_DIR(cmd) & _IOC_READ)
-		err = !access_ok(VERIFY_WRITE, (void __user *)arg, _IOC_SIZE(cmd));
-	if (err == 0 && _IOC_DIR(cmd) & _IOC_WRITE)
-		err = !access_ok(VERIFY_READ, (void __user *)arg, _IOC_SIZE(cmd));
-	if (err){
-		TRAN_FP_ERROR(" cannot access read! ======\n");
-		return -EFAULT;
+	if (_IOC_TYPE(cmd) != SIFP_IOC_MAGIC) {
+		if (_IOC_DIR(cmd) & _IOC_READ)
+			err = !access_ok(VERIFY_WRITE, (void __user *)arg, _IOC_SIZE(cmd));
+		if (err == 0 && _IOC_DIR(cmd) & _IOC_WRITE)
+			err = !access_ok(VERIFY_READ, (void __user *)arg, _IOC_SIZE(cmd));
+		if (err) {
+			TRAN_FP_ERROR(" cannot access read! ======\n");
+			return -EFAULT;
+		}
 	}
 	tran_fp_datap = filp->private_data;
 	if (tran_fp_datap == NULL) {

@@ -25,9 +25,10 @@ CONFIG_MTK_LCM_PHYSICAL_ROTATION="0"
 # CONFIG_MTK_PWM is not set
 # CONFIG_DRM_VIRTIO_GPU is not set
 
-# === Camera (X669C 50MP Samsung S5KJN1 + 8MP Front Hi-556) & Flashlight (5-0063 strobe_main) ===
+# === Camera (X669C 50MP Samsung S5KJN1 + 8MP Front Hi-556) & Flashlight (5-0063 OCP81375) ===
 CONFIG_CUSTOM_KERNEL_IMGSENSOR="tsppsnp1082_s5kjn1_mipi_raw ewypc5319_hi556_mipi_raw"
-CONFIG_MTK_FLASHLIGHT_AW36515=y
+# CONFIG_MTK_FLASHLIGHT_AW36515 is not set
+CONFIG_MTK_FLASHLIGHT_OCP81375=y
 
 # === Touchscreen (X669C SPI2 focaltech,fts FT8057, no TCL FW overwrite) ===
 CONFIG_INPUT_TOUCHSCREEN=y
