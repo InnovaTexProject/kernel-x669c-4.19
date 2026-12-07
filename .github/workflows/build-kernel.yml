@@ -807,7 +807,17 @@ jobs:
           )
           assert old_pret in ldrv, "mtk_leds_drv.c probe return anchor not found"
           ldrv = ldrv.replace(old_pret, new_pret, 1)
+          old_bitcnt = "#define MT_LED_INTERNAL_LEVEL_BIT_CNT 10"
+          new_bitcnt = "#define MT_LED_INTERNAL_LEVEL_BIT_CNT 12"
+          assert old_bitcnt in ldrv, "mtk_leds_drv.c MT_LED_INTERNAL_LEVEL_BIT_CNT anchor not found"
+          ldrv = ldrv.replace(old_bitcnt, new_bitcnt, 1)
           leds_drv_path.write_text(ldrv)
+
+          leds_sw_path = Path("kernel/drivers/misc/mediatek/leds/mt6765/mtk_leds_sw.h")
+          lsw = leds_sw_path.read_text()
+          assert old_bitcnt in lsw, "mtk_leds_sw.h MT_LED_INTERNAL_LEVEL_BIT_CNT anchor not found"
+          lsw = lsw.replace(old_bitcnt, new_bitcnt, 1)
+          leds_sw_path.write_text(lsw)
 
           # Keep 10-bit 0..1023 for PQ, pass native 12-bit 0..4095 to AAL (libaal_cust.so BacklightBits=12 & identity dimmingVirtual10ToPhysical12),
           # and map AAL's 0..4095 FinalBacklight -> 0..1023 hardware DISP_PWM duty in ddp_pwm.c for dimmer min (8/1023) & full max (1023/1023)!
