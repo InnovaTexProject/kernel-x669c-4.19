@@ -175,8 +175,51 @@ jobs:
           assert old_of in bq, "bq24158_v1 of_match anchor not found"
           bq = bq.replace(old_of, new_of, 1)
 
-          # 3g-otg. Enable full AW32257 5V OTG Boost (F_HZ_MODE=0, F_OTG_PL=1, F_OTG_EN=1, F_OPA_MODE=1)
-          #         and fix bq24158_is_enabled_vbus reading wrong field (F_DPM_STATUS -> F_OPA_MODE)
+          # 3g-otg. 1:1 Stock X669C AW32257 OTG Boost (from boot_a_backup.img @ 0xffffff8008c87f3c/809c):
+          #         - Fix TCL bug in enable_boost_polling & usbotg_boost_kick_work (missing `end_time =`!)
+          #         - Exact stock AW32257 sequence: F_CE=1, F_HZ_MODE=0, F_OTG_PL=0, F_OTG_EN=1, F_OPA_MODE=1, F_TMR_RST_OTG=1
+          #         - Guard g_x669c_otg_active so mtk_charger plug_in/enable_charging NEVER kills 5V OTG boost!
+          #         - Fix bq24158_is_enabled_vbus reading F_OPA_MODE instead of F_DPM_STATUS
+          old_tadd = "\t\t\ttimespec_add(time_now, time);\n\t\t\tktime = ktime_set(end_time.tv_sec, end_time.tv_nsec);"
+          new_tadd = "\t\t\tend_time = timespec_add(time_now, time);\n\t\t\tktime = ktime_set(end_time.tv_sec, end_time.tv_nsec);"
+          assert old_tadd in bq, "bq24158_v1 enable_boost_polling timespec_add anchor not found"
+          bq = bq.replace(old_tadd, new_tadd, 1)
+          old_tadd2 = "\t\ttimespec_add(time_now, time);\n\t\tktime = ktime_set(end_time.tv_sec, end_time.tv_nsec);"
+          new_tadd2 = "\t\tend_time = timespec_add(time_now, time);\n\t\tktime = ktime_set(end_time.tv_sec, end_time.tv_nsec);"
+          assert old_tadd2 in bq, "bq24158_v1 kick_work timespec_add anchor not found"
+          bq = bq.replace(old_tadd2, new_tadd2, 1)
+
+          old_enc = "static int bq24158_enable_charging(struct charger_device *chg_dev, bool en)\n{\n\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n\tdev_dbg(bq->dev, \"%s: en=%d\\n\", __func__, en);"
+          new_enc = (
+              "static bool g_x669c_otg_active;\n\n"
+              "static int bq24158_enable_charging(struct charger_device *chg_dev, bool en)\n{\n"
+              "\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n"
+              "\tif (g_x669c_otg_active) {\n\t\tdev_dbg(bq->dev, \"X669C: skip enable_charging(%d) during OTG\\n\", en);\n\t\treturn 0;\n\t}\n"
+              "\tdev_dbg(bq->dev, \"%s: en=%d\\n\", __func__, en);"
+          )
+          assert old_enc in bq, "bq24158_v1 enable_charging anchor not found"
+          bq = bq.replace(old_enc, new_enc, 1)
+
+          old_pin = "static int bq24158_plug_in(struct charger_device *chg_dev)\n{\n\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n\tdev_dbg(bq->dev, \"%s\\n\", __func__);"
+          new_pin = (
+              "static int bq24158_plug_in(struct charger_device *chg_dev)\n{\n"
+              "\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n"
+              "\tif (g_x669c_otg_active) {\n\t\tdev_info(bq->dev, \"X669C: ignore plug_in while OTG 5V boost active\\n\");\n\t\treturn 0;\n\t}\n"
+              "\tdev_dbg(bq->dev, \"%s\\n\", __func__);"
+          )
+          assert old_pin in bq, "bq24158_v1 plug_in anchor not found"
+          bq = bq.replace(old_pin, new_pin, 1)
+
+          old_pout = "static int bq24158_plug_out(struct charger_device *chg_dev)\n{\n\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n\tdev_dbg(bq->dev, \"%s\\n\", __func__);"
+          new_pout = (
+              "static int bq24158_plug_out(struct charger_device *chg_dev)\n{\n"
+              "\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n"
+              "\tif (g_x669c_otg_active)\n\t\treturn 0;\n"
+              "\tdev_dbg(bq->dev, \"%s\\n\", __func__);"
+          )
+          assert old_pout in bq, "bq24158_v1 plug_out anchor not found"
+          bq = bq.replace(old_pout, new_pout, 1)
+
           old_otg = (
               "\tif (en) {\n"
               "\t\t//bq24158_field_write(bq, F_HZ_MODE, 0);\n"
@@ -191,18 +234,30 @@ jobs:
               "\t}"
           )
           new_otg = (
+              "\tg_x669c_otg_active = en;\n"
               "\tif (en) {\n"
+              "\t\tdev_info(bq->dev, \"X669C AW32257 OTG 5V Boost ON (stock sequence)\\n\");\n"
+              "\t\tbq24158_field_write(bq, F_CE, 1);\n"
               "\t\tbq24158_field_write(bq, F_HZ_MODE, 0);\n"
-              "\t\tbq24158_field_write(bq, F_OTG_PL, 1);\n"
+              "\t\tbq24158_field_write(bq, F_OTG_PL, 0);\n"
               "\t\tbq24158_field_write(bq, F_OTG_EN, 1);\n"
               "\t\tbq24158_field_write(bq, F_OPA_MODE, 1);\n"
+              "\t\tbq24158_field_write(bq, F_TMR_RST_OTG, 1);\n"
               "\t} else {\n"
-              "\t\tbq24158_field_write(bq, F_OPA_MODE, 0);\n"
+              "\t\tdev_info(bq->dev, \"X669C AW32257 OTG 5V Boost OFF\\n\");\n"
               "\t\tbq24158_field_write(bq, F_OTG_EN, 0);\n"
+              "\t\tbq24158_field_write(bq, F_OTG_PL, 0);\n"
+              "\t\tbq24158_field_write(bq, F_CE, 0);\n"
+              "\t\tbq24158_field_write(bq, F_HZ_MODE, 0);\n"
+              "\t\tbq24158_field_write(bq, F_OPA_MODE, 0);\n"
               "\t}"
           )
           assert old_otg in bq, "bq24158_v1 enable_otg anchor not found"
           bq = bq.replace(old_otg, new_otg, 1)
+          old_evbus = "\tret = bq24158_field_write(bq, F_OPA_MODE, 1);\n\treturn ret;\n}\n\nstatic int bq24158_disable_vbus(struct regulator_dev *rdev)\n{\n\tstruct bq24158_device *bq = rdev_get_drvdata(rdev);\n\tint ret;\n\tret = bq24158_field_write(bq, F_OPA_MODE, 0);\n\treturn ret;"
+          new_evbus = "\tret = bq24158_enable_otg(bq->chg_dev, true);\n\treturn ret;\n}\n\nstatic int bq24158_disable_vbus(struct regulator_dev *rdev)\n{\n\tstruct bq24158_device *bq = rdev_get_drvdata(rdev);\n\tint ret;\n\tret = bq24158_enable_otg(bq->chg_dev, false);\n\treturn ret;"
+          assert old_evbus in bq, "bq24158_v1 enable_vbus anchor not found"
+          bq = bq.replace(old_evbus, new_evbus, 1)
           old_isv = "\tret = bq24158_field_read(bq, F_DPM_STATUS);"
           new_isv = "\tret = bq24158_field_read(bq, F_OPA_MODE);"
           assert old_isv in bq, "bq24158_v1 is_enabled_vbus anchor not found"
@@ -333,15 +388,19 @@ jobs:
 
           fts_gest_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_gesture.c")
           fts_g = fts_gest_path.read_text()
+          # 1:1 from stock X669C boot_a_backup.img @ 0xffffff8008c2ae54:
+          # Transsion XOS DT2W listens for KEY_F13 (0xb7=183) + ioctl _IOR('G', 6, ...) OBTAIN_GESTURE_DATA -> {0xcc,0,0,0}!
           old_kgu = "#define KEY_GESTURE_U                           KEY_U"
-          new_kgu = "#define KEY_GESTURE_U                           KEY_WAKEUP"
+          new_kgu = "#define KEY_GESTURE_U                           KEY_F13"
           assert old_kgu in fts_g, "KEY_GESTURE_U anchor not found"
           fts_g = fts_g.replace(old_kgu, new_kgu, 1)
           if "x669c_fts_gesture_enabled" not in fts_g:
               proc_code = (
                   "\n#include <linux/proc_fs.h>\n"
+                  "#include <linux/ioctl.h>\n"
                   "int x669c_fts_gesture_enabled = 1;\n"
                   "EXPORT_SYMBOL(x669c_fts_gesture_enabled);\n"
+                  "static unsigned char x669c_gesture_buf[4] = {0xcc, 0x00, 0x00, 0x00};\n"
                   "static struct proc_dir_entry *x669c_gest_func_proc;\n"
                   "static struct proc_dir_entry *x669c_gest_state_proc;\n\n"
                   "static ssize_t x669c_gest_read(struct file *f, char __user *buf, size_t count, loff_t *pos)\n"
@@ -367,10 +426,39 @@ jobs:
                   "\t}\n"
                   "\treturn count;\n"
                   "}\n\n"
+                  "static long x669c_gest_ioctl(struct file *f, unsigned int cmd, unsigned long arg)\n"
+                  "{\n"
+                  "\tunsigned int nr = _IOC_NR(cmd);\n"
+                  "\tif (_IOC_TYPE(cmd) != 'G')\n"
+                  "\t\treturn -ENOTTY;\n"
+                  "\tswitch (nr) {\n"
+                  "\tcase 1: /* ENABLE_GESTURE_TOTALLY */\n"
+                  "\tcase 3: /* ENABLE_GESTURE_PARTLY */\n"
+                  "\t\tx669c_fts_gesture_enabled = 1;\n"
+                  "\t\tif (fts_data) fts_data->gesture_support = ENABLE;\n"
+                  "\t\treturn 0;\n"
+                  "\tcase 2: /* DISABLE_GESTURE_TOTALLY */\n"
+                  "\tcase 4: /* DISABLE_GESTURE_PARTLY */\n"
+                  "\t\tx669c_fts_gesture_enabled = 0;\n"
+                  "\t\tif (fts_data) fts_data->gesture_support = DISABLE;\n"
+                  "\t\treturn 0;\n"
+                  "\tcase 5: /* ERASE_GESTURE_DATA */\n"
+                  "\t\tmemset(x669c_gesture_buf, 0, sizeof(x669c_gesture_buf));\n"
+                  "\t\treturn 0;\n"
+                  "\tcase 6: /* OBTAIN_GESTURE_DATA */\n"
+                  "\t\tif (copy_to_user((void __user *)arg, x669c_gesture_buf, sizeof(x669c_gesture_buf)))\n"
+                  "\t\t\treturn -EFAULT;\n"
+                  "\t\treturn 0;\n"
+                  "\tdefault:\n"
+                  "\t\treturn 0;\n"
+                  "\t}\n"
+                  "}\n\n"
                   "static const struct file_operations x669c_gest_fops = {\n"
                   "\t.owner = THIS_MODULE,\n"
                   "\t.read = x669c_gest_read,\n"
                   "\t.write = x669c_gest_write,\n"
+                  "\t.unlocked_ioctl = x669c_gest_ioctl,\n"
+                  "\t.compat_ioctl = x669c_gest_ioctl,\n"
                   "};\n"
               )
               g_anchor = "int fts_gesture_init(struct fts_ts_data *ts_data)"
@@ -396,14 +484,20 @@ jobs:
                   "    }\n"
                   "    gesture->point_num = buf[3];\n"
                   "    if (gesture->gesture_id != 0) {\n"
-                  "        FTS_INFO(\"X669C gesture_id=0x%02x point_num=%d\", gesture->gesture_id, gesture->point_num);\n"
+                  "        if (gesture->gesture_id == GESTURE_DOUBLECLICK) {\n"
+                  "            x669c_gesture_buf[0] = 0xcc;\n"
+                  "            x669c_gesture_buf[1] = 0;\n"
+                  "            x669c_gesture_buf[2] = 0;\n"
+                  "            x669c_gesture_buf[3] = 0;\n"
+                  "        }\n"
+                  "        FTS_INFO(\"X669C gesture_id=0x%02x -> KEY_F13 (0xcc)\", gesture->gesture_id);\n"
                   "        pm_wakeup_event(ts_data->dev, 1000);\n"
                   "    }"
               )
               assert old_gid in fts_g, "focaltech_gesture.c gesture_id anchor not found"
               fts_g = fts_g.replace(old_gid, new_gid, 1)
               fts_gest_path.write_text(fts_g)
-          print("[OK] Enabled FT8057 DT2W (KEY_WAKEUP, FTS_DEBUG_EN=0, /proc/gesture_function)")
+          print("[OK] Enabled FT8057 DT2W (1:1 stock KEY_F13 + ioctl G/6 0xcc + /proc/gesture_function)")
 
           fts_flash_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_flash.c")
           fts_fl = fts_flash_path.read_text()
@@ -787,6 +881,40 @@ jobs:
           assert old_icfg in icfg, "imgsensor_cfg_table.c #else config anchor not found"
           icfg = icfg.replace(old_icfg, new_icfg, 1)
           icfg_path.write_text(icfg)
+
+          # (4c) Fix Rear 50MP S5KJN1 (removes TCL-only lensID==0x01 rejection, sets X669C stock I2C 0x20 & RAW_R)
+          #      -> Rear Camera #0 probes cleanly -> ALSO unlocks Android Quick Settings Flashlight tile!
+          jn1_path = Path("kernel/drivers/misc/mediatek/imgsensor/src/common/v1/tsppsnp1082_s5kjn1_mipi_raw/s5kjn1mipiraw_Sensor.c")
+          jn1 = jn1_path.read_text()
+          old_jn1_fmt = ".sensor_output_dataformat = SENSOR_OUTPUT_FORMAT_RAW_Gb,"
+          new_jn1_fmt = ".sensor_output_dataformat = SENSOR_OUTPUT_FORMAT_RAW_R,"
+          assert old_jn1_fmt in jn1, "s5kjn1 sensor_output_dataformat anchor not found"
+          jn1 = jn1.replace(old_jn1_fmt, new_jn1_fmt, 1)
+          old_jn1_i2c = ".i2c_addr_table = {0x7a,0x20,0x5a,0xff},"
+          new_jn1_i2c = ".i2c_addr_table = {0x20,0x5a,0x7a,0xff},"
+          assert old_jn1_i2c in jn1, "s5kjn1 i2c_addr_table anchor not found"
+          jn1 = jn1.replace(old_jn1_i2c, new_jn1_i2c, 1)
+          old_jn1_id = "if(physicalID == 0x38e1 && (get_tsppsnp1082_s5kjn1_lensID() == 0x01))"
+          new_jn1_id = "if(physicalID == 0x38e1)"
+          assert old_jn1_id in jn1, "s5kjn1 return_sensor_id lensID anchor not found"
+          jn1 = jn1.replace(old_jn1_id, new_jn1_id, 1)
+          old_jn1_otp = "if(check_tsp_s5kjn1_otp())\n\t\t\t\t\t*sensor_id |= 0x01000000;"
+          new_jn1_otp = "/* X669C: skip TCL-only OTP sensor_id bitmask */"
+          assert old_jn1_otp in jn1, "s5kjn1 check_tsp_s5kjn1_otp anchor not found"
+          jn1 = jn1.replace(old_jn1_otp, new_jn1_otp, 1)
+          jn1_path.write_text(jn1)
+
+          # (4d) Fix Front 8MP HI556 solid-blue preview bug!
+          #      TCL ewypc5319 HI556_OTP called apply_hi556_otp() unconditionally when RGr=BGb=0 ->
+          #      ARM64 sdiv-by-zero set R_gain=0, G_gain=0, B_gain=1024 (pure blue sensor output!).
+          hi556_path = Path("kernel/drivers/misc/mediatek/imgsensor/src/common/v1/ewypc5319_hi556_mipi_raw/hi556mipiraw_Sensor.c")
+          hi556 = hi556_path.read_text()
+          old_hi_otp = "#define HI556_OTP"
+          new_hi_otp = "/* #define HI556_OTP -- disabled on X669C (prevents div-by-zero R=0 G=0 B=1024 blue screen) */"
+          assert old_hi_otp in hi556, "hi556 HI556_OTP anchor not found"
+          hi556 = hi556.replace(old_hi_otp, new_hi_otp, 1)
+          hi556_path.write_text(hi556)
+          print("[OK] Patched S5KJN1 (50MP Rear I2C 0x20, RAW_R, no TCL lensID gate) & HI556 (disabled broken TCL OTP blue screen)")
 
           # (5) Global CPU Smoothness & Responsiveness Optimization (schedutil governor):
           #     Eliminates first-tap/volume-bar/UI cold-ramp delay across ALL apps!
