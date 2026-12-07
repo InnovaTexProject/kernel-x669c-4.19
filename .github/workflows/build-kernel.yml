@@ -214,8 +214,8 @@ jobs:
           # automatically on plug-in; drive AW32257 primary_chg 5V OTG boost directly in mt_usb_set_vbus()!
           usb_mk_path = Path("kernel/drivers/misc/mediatek/usb20/Makefile")
           usb_mk = usb_mk_path.read_text()
-          if "drivers/power/supply/mediatek/charger" not in usb_mk:
-              usb_mk += "\nccflags-y += -I$(srctree)/drivers/power/supply/mediatek/charger\n"
+          if "drivers/power/supply" not in usb_mk:
+              usb_mk += "\nccflags-y += -I$(srctree)/drivers/power/supply\n"
               usb_mk_path.write_text(usb_mk)
 
           musb_dr_path = Path("kernel/drivers/misc/mediatek/usb20/musb_dr.c")
