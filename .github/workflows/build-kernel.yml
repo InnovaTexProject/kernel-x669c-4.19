@@ -1001,16 +1001,15 @@ jobs:
           jn1 = jn1.replace(old_jn1_otp, new_jn1_otp, 1)
           jn1_path.write_text(jn1)
 
-          # (4c-af) Register X669C "AW8601AF" AF VCM motor alias in main_lens.c (alongside built-in DW9800WAF/GT9764AF)
+          # (4c-af) Replace TCL-Civic-only DW9714AFCIVI slot with X669C "AW8601AF" alias (keeps array within MAX_NUM_OF_LENS!)
           mlens_path = Path("kernel/drivers/misc/mediatek/lens/mtk/main/main_lens.c")
           mlens = mlens_path.read_text()
-          old_ml = "\t{1, AFDRV_AW86014AF, AW86014AF_SetI2Cclient, AW86014AF_Ioctl,\n\t AW86014AF_Release, AW86014AF_GetFileName, NULL},"
+          old_ml = "\t{1, AFDRV_DW9714AFCIVI, DW9714AFCIVI_SetI2Cclient, DW9714AFCIVI_Ioctl,\n\t DW9714AFCIVI_Release, DW9714AFCIVI_GetFileName, NULL},"
           new_ml = (
-              old_ml + "\n"
               "\t{1, \"AW8601AF\", AW86014AF_SetI2Cclient, AW86014AF_Ioctl,\n"
               "\t AW86014AF_Release, AW86014AF_GetFileName, NULL},"
           )
-          assert old_ml in mlens, "main_lens.c AW86014AF anchor not found"
+          assert old_ml in mlens, "main_lens.c DW9714AFCIVI anchor not found"
           mlens = mlens.replace(old_ml, new_ml, 1)
           mlens_path.write_text(mlens)
 
