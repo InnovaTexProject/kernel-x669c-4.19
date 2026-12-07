@@ -177,18 +177,72 @@ jobs:
           bq_path.write_text(bq)
           print("[OK] Patched drivers/power/supply/bq24158_v1.c for X669C awinic,aw32257 (6 safety fixes)")
 
-          # 3h. Prevent Focaltech_Touch_FT8057 from flashing TCL BoraTF firmware or resetting X669C TDDI at boot
+          # 3h. Wire Focaltech_Touch_FT8057 to load X669C's own /vendor/firmware/focaltech_ts_fw.bin
+          #     via request_firmware() with a 10s retry loop waiting for /vendor mount,
+          #     NEVER flashing TCL BoraTF's built-in FT8057_GH6651_DZX.i firmware!
           fts_cfg_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_config.h")
           fts_cfg = fts_cfg_path.read_text()
-          old_up = "#define FTS_AUTO_UPGRADE_EN                     1"
-          new_up = "#define FTS_AUTO_UPGRADE_EN                     0"
-          assert old_up in fts_cfg, "FTS_AUTO_UPGRADE_EN anchor not found"
-          fts_cfg = fts_cfg.replace(old_up, new_up, 1)
           old_esd = "#define FTS_ESDCHECK_EN                         1"
           new_esd = "#define FTS_ESDCHECK_EN                         0"
           assert old_esd in fts_cfg, "FTS_ESDCHECK_EN anchor not found"
           fts_cfg = fts_cfg.replace(old_esd, new_esd, 1)
           fts_cfg_path.write_text(fts_cfg)
+
+          fts_flash_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_flash.c")
+          fts_fl = fts_flash_path.read_text()
+          old_req = "#define FTS_FW_REQUEST_SUPPORT                      0"
+          new_req = "#define FTS_FW_REQUEST_SUPPORT                      1"
+          assert old_req in fts_fl, "FTS_FW_REQUEST_SUPPORT anchor not found"
+          fts_fl = fts_fl.replace(old_req, new_req, 1)
+
+          old_sn1 = (
+              '        snprintf(fwname, FILE_NAME_LENGTH, "%s%s.bin", \\\n'
+              '                 FTS_FW_NAME_PREX_WITH_REQUEST, upg->module_info->vendor_name);'
+          )
+          new_sn1 = '        snprintf(fwname, FILE_NAME_LENGTH, "focaltech_ts_fw.bin");'
+          assert old_sn1 in fts_fl, "fts_flash resume fwname anchor not found"
+          fts_fl = fts_fl.replace(old_sn1, new_sn1, 1)
+
+          old_sn2 = (
+              '    snprintf(fwname, FILE_NAME_LENGTH, "%s%s.bin", \\\n'
+              '             FTS_FW_NAME_PREX_WITH_REQUEST, \\\n'
+              '             upg->module_info->vendor_name);'
+          )
+          new_sn2 = '    snprintf(fwname, FILE_NAME_LENGTH, "focaltech_ts_fw.bin");'
+          assert old_sn2 in fts_fl, "fts_flash request fwname anchor not found"
+          fts_fl = fts_fl.replace(old_sn2, new_sn2, 1)
+
+          old_getfw = (
+              "    if (FTS_FW_REQUEST_SUPPORT) {\n"
+              "        msleep(500);\n"
+              "        ret = fts_get_fw_file_via_request_firmware(upg);\n"
+              "        if (ret != 0) {\n"
+              "            get_fw_i_flag = true;\n"
+              "        }\n"
+              "    } else {\n"
+              "        get_fw_i_flag = true;\n"
+              "    }"
+          )
+          new_getfw = (
+              "    if (FTS_FW_REQUEST_SUPPORT) {\n"
+              "        int retry;\n"
+              "        for (retry = 0; retry < 25; retry++) {\n"
+              "            msleep(500);\n"
+              "            ret = fts_get_fw_file_via_request_firmware(upg);\n"
+              "            if (ret == 0)\n"
+              "                break;\n"
+              "        }\n"
+              "        if (ret != 0) {\n"
+              '            FTS_ERROR("X669C focaltech_ts_fw.bin unavailable after retries; refusing TCL fallback");\n'
+              "            return ret;\n"
+              "        }\n"
+              "    } else {\n"
+              "        get_fw_i_flag = true;\n"
+              "    }"
+          )
+          assert old_getfw in fts_fl, "fts_flash get_fw_file anchor not found"
+          fts_fl = fts_fl.replace(old_getfw, new_getfw, 1)
+          fts_flash_path.write_text(fts_fl)
 
           fts_core_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_core.c")
           fts_core = fts_core_path.read_text()
@@ -197,7 +251,7 @@ jobs:
           assert old_rst in fts_core, "fts_reset_proc anchor not found"
           fts_core = fts_core.replace(old_rst, new_rst, 1)
           fts_core_path.write_text(fts_core)
-          print("[OK] Hardened Focaltech_Touch_FT8057 (disabled TCL FW overwrite & initial TDDI reset)")
+          print("[OK] Wired Focaltech_Touch_FT8057 to load X669C /vendor/firmware/focaltech_ts_fw.bin (no TCL FW)")
 
           # 3i. Fix broken TCL #if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING) in include/linux/leds.h
           #     (TCL omitted the #else branch, leaving enum led_brightness undefined when disabled!)
@@ -499,6 +553,7 @@ jobs:
               b"ft8057_hdp_dsi_vdo_skw_skw_x669c",
               b"lcd_ic_ft8057",
               b"focaltech,fts",
+              b"focaltech_ts_fw.bin",
               b"Trustonic",
               b"mobicore-user",
               b"mtk_charger",
