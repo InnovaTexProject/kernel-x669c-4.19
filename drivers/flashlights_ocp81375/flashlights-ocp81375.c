@@ -157,8 +157,10 @@ static int ocp81375_hw_init(void)
 
 static int ocp81375_hw_uninit(void)
 {
-	ocp81375_reg_enable = 0;
-	ocp81375_write_reg(OCP81375_REG_ENABLE, 0x00);
+	if (ocp81375_reg_enable != 0) {
+		ocp81375_reg_enable = 0;
+		ocp81375_write_reg(OCP81375_REG_ENABLE, 0x00);
+	}
 	ocp81375_pinctrl_set(0);
 	return 0;
 }

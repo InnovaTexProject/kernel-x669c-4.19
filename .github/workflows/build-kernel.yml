@@ -238,7 +238,79 @@ jobs:
           assert old_vbus in mdr, "musb_dr.c mt_usb_set_vbus anchor not found"
           mdr = mdr.replace(old_vbus, new_vbus, 1)
           musb_dr_path.write_text(mdr)
-          print("[OK] Patched bq24158_v1.c & musb_dr.c (AW32257 5V OTG Boost + Auto-Detect DRP OTG)")
+
+          # Also wire usb20_host.c _set_vbus() AND rt_pd_manager.c TCP_NOTIFY_TYPEC_STATE/SOURCE_VBUS
+          # so RT1711H (TYPEC_ROLE_TRY_SNK Auto-DRP) automatically activates Host Mode + AW32257 5V OTG Boost!
+          uhost_path = Path("kernel/drivers/misc/mediatek/usb20/mt6765/usb20_host.c")
+          uhost = uhost_path.read_text()
+          old_uh_inc = "#include <usb20.h>"
+          new_uh_inc = "#include <usb20.h>\n#include <charger_class.h>"
+          assert old_uh_inc in uhost, "usb20_host.c include anchor not found"
+          uhost = uhost.replace(old_uh_inc, new_uh_inc, 1)
+          old_uh_vbus = "static void _set_vbus(int is_on)\n{\n\tif (!reg_vbus) {"
+          new_uh_vbus = (
+              "static void _set_vbus(int is_on)\n{\n"
+              "\t{\n"
+              "\t\tstruct charger_device *primary_chg = get_charger_by_name(\"primary_chg\");\n"
+              "\t\tif (!IS_ERR_OR_NULL(primary_chg)) {\n"
+              "\t\t\tDBG(0, \"X669C usb20_host OTG VBUS -> AW32257 (%s)\\n\", is_on ? \"ON\" : \"OFF\");\n"
+              "\t\t\tcharger_dev_enable_otg(primary_chg, is_on ? true : false);\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\tif (!reg_vbus) {"
+          )
+          assert old_uh_vbus in uhost, "usb20_host.c _set_vbus anchor not found"
+          uhost = uhost.replace(old_uh_vbus, new_uh_vbus, 1)
+          uhost_path.write_text(uhost)
+
+          rtpd_path = Path("kernel/drivers/misc/mediatek/typec/tcpc/rt_pd_manager.c")
+          rtpd = rtpd_path.read_text()
+          old_rt_hdr = '#define RT_PD_MANAGER_VERSION\t"1.0.8_MTK"'
+          new_rt_hdr = (
+              '#define RT_PD_MANAGER_VERSION\t"1.0.8_MTK"\n'
+              "extern void mt_usb_host_connect(int delay);\n"
+              "extern void mt_usb_host_disconnect(int delay);"
+          )
+          assert old_rt_hdr in rtpd, "rt_pd_manager.c version anchor not found"
+          rtpd = rtpd.replace(old_rt_hdr, new_rt_hdr, 1)
+          old_rt_sw = "\tswitch (event) {\n\tcase TCP_NOTIFY_SINK_VBUS:"
+          new_rt_sw = (
+              "\tswitch (event) {\n"
+              "\tcase TCP_NOTIFY_SOURCE_VBUS:\n"
+              "\t\tdev_info(rpmd->dev, \"X669C source vbus %dmV %dmA\\n\", noti->vbus_state.mv, noti->vbus_state.ma);\n"
+              "#ifdef CONFIG_MTK_CHARGER\n"
+              "\t\tif (rpmd->chg_dev)\n"
+              "\t\t\tcharger_dev_enable_otg(rpmd->chg_dev, noti->vbus_state.mv > 0);\n"
+              "#endif\n"
+              "\t\tbreak;\n"
+              "\tcase TCP_NOTIFY_SINK_VBUS:"
+          )
+          assert old_rt_sw in rtpd, "rt_pd_manager.c switch anchor not found"
+          rtpd = rtpd.replace(old_rt_sw, new_rt_sw, 1)
+          old_rt_in = "\t\t\t/* enable host connection */"
+          new_rt_in = (
+              "\t\t\t/* enable host connection (X669C Auto-DRP OTG) */\n"
+              "#ifdef CONFIG_MTK_CHARGER\n"
+              "\t\t\tif (rpmd->chg_dev)\n"
+              "\t\t\t\tcharger_dev_enable_otg(rpmd->chg_dev, true);\n"
+              "#endif\n"
+              "\t\t\tmt_usb_host_connect(0);"
+          )
+          assert old_rt_in in rtpd, "rt_pd_manager.c OTG plug in anchor not found"
+          rtpd = rtpd.replace(old_rt_in, new_rt_in, 1)
+          old_rt_out = "\t\t\t/* disable host connection */"
+          new_rt_out = (
+              "\t\t\t/* disable host connection (X669C Auto-DRP OTG) */\n"
+              "\t\t\tmt_usb_host_disconnect(0);\n"
+              "#ifdef CONFIG_MTK_CHARGER\n"
+              "\t\t\tif (rpmd->chg_dev)\n"
+              "\t\t\t\tcharger_dev_enable_otg(rpmd->chg_dev, false);\n"
+              "#endif"
+          )
+          assert old_rt_out in rtpd, "rt_pd_manager.c OTG plug out anchor not found"
+          rtpd = rtpd.replace(old_rt_out, new_rt_out, 1)
+          rtpd_path.write_text(rtpd)
+          print("[OK] Patched bq24158_v1.c, musb_dr.c, usb20_host.c & rt_pd_manager.c (Full Auto-Detect OTG)")
 
           # 3h. Wire Focaltech_Touch_FT8057 to load X669C's own /vendor/firmware/focaltech_ts_fw.bin
           #     Disable 90Hz FTS_DEBUG_EN printk storm (fixes UI/slider/vol stutter!)
@@ -313,6 +385,23 @@ jobs:
                   '    x669c_gest_state_proc = proc_create("gesture_state", 0666, NULL, &x669c_gest_fops);',
                   1,
               )
+              old_gid = "    gesture->gesture_id = buf[2];\n    gesture->point_num = buf[3];"
+              new_gid = (
+                  "    gesture->gesture_id = buf[2];\n"
+                  "    if (gesture->gesture_id == 0 && touch_buf) {\n"
+                  "        if (touch_buf[FTS_TOUCH_DATA_LEN + 2] == GESTURE_DOUBLECLICK)\n"
+                  "            gesture->gesture_id = GESTURE_DOUBLECLICK;\n"
+                  "        else if (buf[0] == GESTURE_DOUBLECLICK)\n"
+                  "            gesture->gesture_id = GESTURE_DOUBLECLICK;\n"
+                  "    }\n"
+                  "    gesture->point_num = buf[3];\n"
+                  "    if (gesture->gesture_id != 0) {\n"
+                  "        FTS_INFO(\"X669C gesture_id=0x%02x point_num=%d\", gesture->gesture_id, gesture->point_num);\n"
+                  "        pm_wakeup_event(ts_data->dev, 1000);\n"
+                  "    }"
+              )
+              assert old_gid in fts_g, "focaltech_gesture.c gesture_id anchor not found"
+              fts_g = fts_g.replace(old_gid, new_gid, 1)
               fts_gest_path.write_text(fts_g)
           print("[OK] Enabled FT8057 DT2W (KEY_WAKEUP, FTS_DEBUG_EN=0, /proc/gesture_function)")
 
@@ -378,8 +467,29 @@ jobs:
           new_rst = "    for (cnt = 0; cnt < 3; cnt++) {\n        if (cnt > 0)\n            fts_reset_proc(0);"
           assert old_rst in fts_core, "fts_reset_proc anchor not found"
           fts_core = fts_core.replace(old_rst, new_rst, 1)
+          # Fix DT2W wakeup race: retry SPI read when IRQ fires before SPI controller finishes resuming (-108 ESHUTDOWN)
+          old_rt = "    /*read touch data*/\n    ret = fts_read_touchdata(ts_data, touch_buf);"
+          new_rt = (
+              "    /*read touch data (retry during suspend wakeup while SPI bus resumes)*/\n"
+              "    ret = fts_read_touchdata(ts_data, touch_buf);\n"
+              "    if (ret < 0 && ts_data->suspended && ts_data->gesture_support) {\n"
+              "        int r;\n"
+              "        pm_wakeup_event(ts_data->dev, 1000);\n"
+              "        for (r = 0; r < 8 && ret < 0; r++) {\n"
+              "            msleep(25);\n"
+              "            ret = fts_read_touchdata(ts_data, touch_buf);\n"
+              "        }\n"
+              "    }"
+          )
+          assert old_rt in fts_core, "focaltech_core.c fts_read_touchdata anchor not found"
+          fts_core = fts_core.replace(old_rt, new_rt, 1)
+          # Silence 60Hz gesture log spam during screen-off
+          old_glog = 'FTS_INFO("succuss to get gesture data in irq handler");'
+          new_glog = 'FTS_DEBUG("succuss to get gesture data in irq handler");'
+          assert old_glog in fts_core, "focaltech_core.c gesture log anchor not found"
+          fts_core = fts_core.replace(old_glog, new_glog, 1)
           fts_core_path.write_text(fts_core)
-          print("[OK] Wired Focaltech_Touch_FT8057 to load X669C /vendor/firmware/focaltech_ts_fw.bin (no TCL FW)")
+          print("[OK] Wired Focaltech_Touch_FT8057 (X669C FW, DT2W SPI wakeup retry, silent gesture IRQ)")
 
           # 3i. Fix broken TCL #if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING) in include/linux/leds.h
           #     (TCL omitted the #else branch, leaving enum led_brightness undefined when disabled!)
@@ -607,6 +717,99 @@ jobs:
           assert old_osl in imgs, "imgsensor.c orderedSearchList anchor not found"
           imgs = imgs.replace(old_osl, new_osl, 1)
           imgs_path.write_text(imgs)
+
+          # (4b) Fix X669C Camera Power Rails in imgsensor_cfg_table.c:
+          #      Live X669C DT uses GPIO pinctrl for cam0 AVDD/DVDD & cam1 AVDD (NOT PMIC regulators!),
+          #      plus cam0_vcamaf-supply for Rear 50MP S5KJN1 AFVDD!
+          icfg_path = Path("kernel/drivers/misc/mediatek/imgsensor/src/mt6765/camera_hw/imgsensor_cfg_table.c")
+          icfg = icfg_path.read_text()
+          old_icfg = (
+              "#else\n"
+              "struct IMGSENSOR_HW_CFG imgsensor_custom_config[] = {\n"
+              "\t{\n"
+              "\t\tIMGSENSOR_SENSOR_IDX_MAIN,\n"
+              "\t\tIMGSENSOR_I2C_DEV_0,\n"
+              "\t\t{\n"
+              "\t\t\t{IMGSENSOR_HW_ID_MCLK, IMGSENSOR_HW_PIN_MCLK},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_AVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_DOVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_DVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_PDN},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_RST},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_NONE, IMGSENSOR_HW_PIN_NONE},\n"
+              "\t\t},\n"
+              "\t},\n"
+              "\t{\n"
+              "\t\tIMGSENSOR_SENSOR_IDX_SUB,\n"
+              "\t\tIMGSENSOR_I2C_DEV_1,\n"
+              "\t\t{\n"
+              "\t\t\t{IMGSENSOR_HW_ID_MCLK, IMGSENSOR_HW_PIN_MCLK},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_AVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_DOVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_DVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_PDN},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_RST},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_NONE, IMGSENSOR_HW_PIN_NONE},\n"
+              "\t\t},\n"
+              "\t},"
+          )
+          new_icfg = (
+              "#else\n"
+              "struct IMGSENSOR_HW_CFG imgsensor_custom_config[] = {\n"
+              "\t{\n"
+              "\t\tIMGSENSOR_SENSOR_IDX_MAIN,\n"
+              "\t\tIMGSENSOR_I2C_DEV_0,\n"
+              "\t\t{\n"
+              "\t\t\t{IMGSENSOR_HW_ID_MCLK, IMGSENSOR_HW_PIN_MCLK},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_AVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_DOVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_DVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_AFVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_PDN},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_RST},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_NONE, IMGSENSOR_HW_PIN_NONE},\n"
+              "\t\t},\n"
+              "\t},\n"
+              "\t{\n"
+              "\t\tIMGSENSOR_SENSOR_IDX_SUB,\n"
+              "\t\tIMGSENSOR_I2C_DEV_1,\n"
+              "\t\t{\n"
+              "\t\t\t{IMGSENSOR_HW_ID_MCLK, IMGSENSOR_HW_PIN_MCLK},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_AVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_DOVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_REGULATOR, IMGSENSOR_HW_PIN_DVDD},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_PDN},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_GPIO, IMGSENSOR_HW_PIN_RST},\n"
+              "\t\t\t{IMGSENSOR_HW_ID_NONE, IMGSENSOR_HW_PIN_NONE},\n"
+              "\t\t},\n"
+              "\t},"
+          )
+          assert old_icfg in icfg, "imgsensor_cfg_table.c #else config anchor not found"
+          icfg = icfg.replace(old_icfg, new_icfg, 1)
+          icfg_path.write_text(icfg)
+
+          # (5) Global CPU Smoothness & Responsiveness Optimization (schedutil governor):
+          #     Eliminates first-tap/volume-bar/UI cold-ramp delay across ALL apps!
+          #     - Fast ramp-up: default 500us (capped <=1000us) so CPU boosts immediately on demand
+          #     - Smooth coasting: default 25000us (20ms floor) so CPU doesn't drop to 400MHz in 1ms!
+          su_path = Path("kernel/sched/cpufreq_schedutil.c")
+          su = su_path.read_text()
+          old_su_init = (
+              "\ttunables->up_rate_limit_us = cpufreq_policy_transition_delay_us(policy);\n"
+              "\ttunables->down_rate_limit_us = cpufreq_policy_transition_delay_us(policy);"
+          )
+          new_su_init = (
+              "\ttunables->up_rate_limit_us = 500;\n"
+              "\ttunables->down_rate_limit_us = 25000;"
+          )
+          assert old_su_init in su, "cpufreq_schedutil.c init rate_limit anchor not found"
+          su = su.replace(old_su_init, new_su_init, 1)
+          old_su_down = "\ttunables->down_rate_limit_us = rate_limit_us;"
+          new_su_down = "\tif (rate_limit_us < 20000)\n\t\trate_limit_us = 20000;\n\ttunables->down_rate_limit_us = rate_limit_us;"
+          assert old_su_down in su, "cpufreq_schedutil.c down_rate_limit_us_store anchor not found"
+          su = su.replace(old_su_down, new_su_down, 1)
+          su_path.write_text(su)
+          print("[OK] Patched Camera GPIO power rails (cam0 AVDD/DVDD, cam1 AVDD) & Global schedutil CPU smoothness")
 
           # Kill 90fps kernel WARN_ON stack-trace storm in fpsgo xgf.c (fixes PIN lag & volume button delay!)
           xgf_path = Path("kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/xgf.c")

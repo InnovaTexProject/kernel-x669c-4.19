@@ -193,6 +193,8 @@ CONFIG_IP_NF_NAT=y
 CONFIG_IP_NF_TARGET_MASQUERADE=y
 
 # === Real Performance, Low-Latency Networking, Slim Fit for 32 MiB OFOX & Android 12 FBE ===
+# CONFIG_HZ_250 is not set
+CONFIG_HZ_300=y
 # CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE is not set
 CONFIG_CC_OPTIMIZE_FOR_SIZE=y
 # CONFIG_VIRTIO_NET is not set
