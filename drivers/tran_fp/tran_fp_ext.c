@@ -865,7 +865,7 @@ static int tran_fp_resource_init(struct tran_fp_data *tran_fp_dev)
 	mutex_init(&tran_fp_dev->release_lock);
 	INIT_LIST_HEAD(&tran_fp_dev->device_entry);
 #ifdef CONFIG_PM_SLEEP
-	tran_fp_dev->tran_wakelock = wakeup_source_register("tran_fp_wakelock");
+	tran_fp_dev->tran_wakelock = wakeup_source_register(NULL, "tran_fp_wakelock");
 #else
 	wake_lock_init(&tran_fp_dev->tran_wakelock, WAKE_LOCK_SUSPEND, "tran_fp_wakelock");
 #endif
