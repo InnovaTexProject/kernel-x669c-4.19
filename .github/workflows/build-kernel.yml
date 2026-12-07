@@ -174,8 +174,71 @@ jobs:
           )
           assert old_of in bq, "bq24158_v1 of_match anchor not found"
           bq = bq.replace(old_of, new_of, 1)
+
+          # 3g-otg. Enable full AW32257 5V OTG Boost (F_HZ_MODE=0, F_OTG_PL=1, F_OTG_EN=1, F_OPA_MODE=1)
+          #         and fix bq24158_is_enabled_vbus reading wrong field (F_DPM_STATUS -> F_OPA_MODE)
+          old_otg = (
+              "\tif (en) {\n"
+              "\t\t//bq24158_field_write(bq, F_HZ_MODE, 0);\n"
+              "\t\tbq24158_field_write(bq, F_OPA_MODE, 1);\n"
+              "\t\t//bq24158_field_write(bq, F_OTG_PL, 1);\n"
+              "\t\t//bq24158_field_write(bq, F_OTG_EN, 1);\n"
+              "\t} else {\n"
+              "\t\t//bq24158_field_write(bq, F_HZ_MODE, 1);\n"
+              "\t\tbq24158_field_write(bq, F_OPA_MODE, 0);\n"
+              "\t\t//bq24158_field_write(bq, F_OTG_PL, 0);\n"
+              "\t\t//bq24158_field_write(bq, F_OTG_EN, 0);\n"
+              "\t}"
+          )
+          new_otg = (
+              "\tif (en) {\n"
+              "\t\tbq24158_field_write(bq, F_HZ_MODE, 0);\n"
+              "\t\tbq24158_field_write(bq, F_OTG_PL, 1);\n"
+              "\t\tbq24158_field_write(bq, F_OTG_EN, 1);\n"
+              "\t\tbq24158_field_write(bq, F_OPA_MODE, 1);\n"
+              "\t} else {\n"
+              "\t\tbq24158_field_write(bq, F_OPA_MODE, 0);\n"
+              "\t\tbq24158_field_write(bq, F_OTG_EN, 0);\n"
+              "\t}"
+          )
+          assert old_otg in bq, "bq24158_v1 enable_otg anchor not found"
+          bq = bq.replace(old_otg, new_otg, 1)
+          old_isv = "\tret = bq24158_field_read(bq, F_DPM_STATUS);"
+          new_isv = "\tret = bq24158_field_read(bq, F_OPA_MODE);"
+          assert old_isv in bq, "bq24158_v1 is_enabled_vbus anchor not found"
+          bq = bq.replace(old_isv, new_isv, 1)
           bq_path.write_text(bq)
-          print("[OK] Patched drivers/power/supply/bq24158_v1.c for X669C awinic,aw32257 (6 safety fixes)")
+
+          # Wire Always-On Auto-Detect OTG (Android 14+ style DRP):
+          # X669C RT1711H DT already uses TYPEC_ROLE_TRY_SNK (0x05), so musb_dr.c receives MUSB_ID_GROUND
+          # automatically on plug-in; drive AW32257 primary_chg 5V OTG boost directly in mt_usb_set_vbus()!
+          usb_mk_path = Path("kernel/drivers/misc/mediatek/usb20/Makefile")
+          usb_mk = usb_mk_path.read_text()
+          if "drivers/power/supply/mediatek/charger" not in usb_mk:
+              usb_mk += "\nccflags-y += -I$(srctree)/drivers/power/supply/mediatek/charger\n"
+              usb_mk_path.write_text(usb_mk)
+
+          musb_dr_path = Path("kernel/drivers/misc/mediatek/usb20/musb_dr.c")
+          mdr = musb_dr_path.read_text()
+          old_mdr_inc = "#include <musb_gadget.h>"
+          new_mdr_inc = "#include <musb_gadget.h>\n#include <charger_class.h>"
+          assert old_mdr_inc in mdr, "musb_dr.c include anchor not found"
+          mdr = mdr.replace(old_mdr_inc, new_mdr_inc, 1)
+          old_vbus = "\t/* vbus is optional */\n\tif (!vbus)\n\t\treturn 0;"
+          new_vbus = (
+              "\t{\n"
+              "\t\tstruct charger_device *primary_chg = get_charger_by_name(\"primary_chg\");\n"
+              "\t\tif (!IS_ERR_OR_NULL(primary_chg)) {\n"
+              "\t\t\tdev_info(musb->controller, \"X669C OTG VBUS -> AW32257 (%s)\\n\", is_on ? \"ON\" : \"OFF\");\n"
+              "\t\t\tcharger_dev_enable_otg(primary_chg, is_on ? true : false);\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\t/* vbus is optional */\n\tif (!vbus)\n\t\treturn 0;"
+          )
+          assert old_vbus in mdr, "musb_dr.c mt_usb_set_vbus anchor not found"
+          mdr = mdr.replace(old_vbus, new_vbus, 1)
+          musb_dr_path.write_text(mdr)
+          print("[OK] Patched bq24158_v1.c & musb_dr.c (AW32257 5V OTG Boost + Auto-Detect DRP OTG)")
 
           # 3h. Wire Focaltech_Touch_FT8057 to load X669C's own /vendor/firmware/focaltech_ts_fw.bin
           #     Disable 90Hz FTS_DEBUG_EN printk storm (fixes UI/slider/vol stutter!)
@@ -1109,7 +1172,10 @@ jobs:
               b"focaltech_ts_fw.bin",
               b"silead_fp",
               b"tran_fp_probe",
-              b"aw36515",
+              b"ocp81375",
+              b"X669C extamp_gpio",
+              b"X669C OTG VBUS",
+              b"X669C camera fallback",
               b"s5kjn1_mipi_raw",
               b"hi556_mipi_raw",
               b"gesture_function",
