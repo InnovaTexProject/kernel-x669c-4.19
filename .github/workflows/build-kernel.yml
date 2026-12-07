@@ -228,6 +228,45 @@ jobs:
           leds_drv_path.write_text(ldrv)
           print("[OK] Restored standard Linux enum led_brightness & mtk_leds_drv.c limit=255")
 
+          # 3j. Fix X669C Transsion LK chosen/atag,videolfb 4-byte offset (Build #13 pstore root cause!):
+          #     X669C LK writes an extra u32 (0x9c) at offset 0x0c between islcmfound and fps,
+          #     so fps is at 0x10 (8960), vram at 0x14 (0x01000000 = 16 MiB), lcmname at 0x18 ("ft8057_hdp_dsi_vdo_skw_skw_x669c").
+          #     Without u32 tran_ext, boratf read vram=8.9KB (3-row green line!) and lcmname="" -> pgc->plcm=NULL panic at 14.42s!
+          mtkfb_path = Path("kernel/drivers/misc/mediatek/video/mt6765/videox/mtkfb.c")
+          mtkfb = mtkfb_path.read_text()
+          old_lfb = (
+              "struct tag_video_lfb {\n"
+              "\tu64 fb_base;\n"
+              "\tu32 islcmfound;\n"
+              "\tu32 fps;\n"
+              "\tu32 vram;\n"
+              "\tchar lcmname[1];\t/* this is the minimum size */\n"
+              "};"
+          )
+          new_lfb = (
+              "struct tag_video_lfb {\n"
+              "\tu64 fb_base;\n"
+              "\tu32 islcmfound;\n"
+              "\tu32 tran_ext;\t/* X669C Transsion LK extra u32 at 0x0c */\n"
+              "\tu32 fps;\n"
+              "\tu32 vram;\n"
+              "\tchar lcmname[1];\t/* starts at 0x18 on X669C */\n"
+              "};"
+          )
+          assert old_lfb in mtkfb, "struct tag_video_lfb anchor not found in mtkfb.c"
+          mtkfb = mtkfb.replace(old_lfb, new_lfb, 1)
+          mtkfb_path.write_text(mtkfb)
+
+          # Belt-and-suspenders NULL guard in primary_display_get_debug_state()
+          pdisp_path = Path("kernel/drivers/misc/mediatek/video/mt6765/videox/primary_display.c")
+          pdisp = pdisp_path.read_text()
+          old_dbg = "\tstruct LCM_DRIVER *lcm_drv = pgc->plcm->drv;"
+          new_dbg = "\tstruct LCM_DRIVER *lcm_drv = pgc->plcm ? pgc->plcm->drv : NULL;"
+          assert old_dbg in pdisp, "primary_display_get_debug_state anchor not found"
+          pdisp = pdisp.replace(old_dbg, new_dbg, 1)
+          pdisp_path.write_text(pdisp)
+          print("[OK] Fixed X669C atag,videolfb struct offset (+4B tran_ext) & primary_display NULL guard")
+
           # 4. Fix Clang 18 -Werror,-Wstrict-prototypes in mtk-auddrv-afe.c
           afe_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-afe.c")
           afe = afe_path.read_text()
