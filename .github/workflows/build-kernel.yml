@@ -158,7 +158,8 @@ jobs:
           assert old_unreg in bq, "bq24158_v1 charger_device_unregister anchor not found"
           bq = bq.replace(old_unreg, new_unreg)
 
-          # 3g. Add awinic,aw32257 compatible and i2c_device_id
+          # 3g. Remove non-standard POWER_SUPPLY_USB_TYPE_FLOAT (TCT-only enum) & add awinic,aw32257 IDs
+          bq = bq.replace("\tPOWER_SUPPLY_USB_TYPE_FLOAT,\n", "", 1)
           old_i2cid = '\t{ "bq24158", BQ24158 },'
           new_i2cid = '\t{ "bq24158", BQ24158 },\n\t{ "aw32257", BQ24158 },'
           assert old_i2cid in bq, "bq24158_v1 i2c_ids anchor not found"
@@ -217,7 +218,15 @@ jobs:
           )
           leds = leds[:s_idx] + std_enum + leds[e_idx + len(end_tag):]
           leds_path.write_text(leds)
-          print("[OK] Restored standard Linux enum led_brightness in include/linux/leds.h")
+
+          leds_drv_path = Path("kernel/drivers/misc/mediatek/leds/mtk_leds_drv.c")
+          ldrv = leds_drv_path.read_text()
+          ld_s = ldrv.find("#if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING)")
+          ld_e = ldrv.find("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING")
+          assert ld_s != -1 and ld_e != -1 and ld_e > ld_s, "mtk_leds_drv.c TCT limit block not found"
+          ldrv = ldrv[:ld_s] + "static unsigned int limit = 255;\n" + ldrv[ld_e + len("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING"):]
+          leds_drv_path.write_text(ldrv)
+          print("[OK] Restored standard Linux enum led_brightness & mtk_leds_drv.c limit=255")
 
           # 4. Fix Clang 18 -Werror,-Wstrict-prototypes in mtk-auddrv-afe.c
           afe_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-afe.c")
