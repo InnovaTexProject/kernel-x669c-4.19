@@ -462,7 +462,7 @@ jobs:
               b"focaltech,fts",
               b"Trustonic",
               b"mobicore-user",
-              b"mediatek,mailbox-gce-svp",
+              b"mtk_charger",
               b"kernelsu",
               b"rt2800usb",
           ]
@@ -482,6 +482,14 @@ jobs:
               print(f"  [{'FAIL' if found else 'OK'}] forbidden: {tok.decode()} ({'PRESENT!' if found else 'absent'})")
               if found:
                   ok = False
+
+          # CMDQ safety: either secure path is disabled (matches X669C stock), or guarded by gce-svp check
+          if b"cmdq_mbox_sec_chan_id" in img and b"mediatek,mailbox-gce-svp" not in img:
+              print("  [FAIL] cmdq_mbox_sec_chan_id present WITHOUT mediatek,mailbox-gce-svp guard!")
+              ok = False
+          else:
+              mode = "secure-path disabled (stock match)" if b"cmdq_mbox_sec_chan_id" not in img else "guarded by gce-svp"
+              print(f"  [OK] CMDQ safety: {mode}")
 
           max_gz = 13_400_000  # must fit inside 32 MiB boot_a with 18.95 MiB OFOX ramdisk
           print(f"  Image.gz size: {img_gz:,} bytes ({img_gz/1048576:.2f} MiB), budget <= {max_gz/1048576:.2f} MiB")
