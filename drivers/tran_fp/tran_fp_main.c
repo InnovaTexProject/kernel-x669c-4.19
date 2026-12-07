@@ -218,6 +218,177 @@ static int tran_fp_ioctl_spi_cfg(void __user *arg)
 	return 0;
 }
 
+
+/* === Silead SIFP_IOC_* ('s') ABI support for X669C fingerprint.silead.default.so === */
+#define SIFP_IOC_MAGIC       's'
+#define SIFP_DEVNAME_LEN     16
+#define SIFP_PROC_VND_LEN    32
+
+struct sifp_dev_key_t {
+	int value;
+	uint32_t flag;
+};
+
+struct sifp_dev_init_t {
+	uint8_t mode;
+	uint8_t bits;
+	uint16_t delay;
+	uint32_t speed;
+	char dev[SIFP_DEVNAME_LEN];
+	uint8_t nl_id;
+	uint8_t dev_id;
+	uint16_t reserve;
+	uint32_t reg;
+	char ta[SIFP_DEVNAME_LEN];
+};
+
+struct sifp_dev_debug_t {
+	uint8_t cmd[4];
+};
+
+#define SIFP_IOC_RESET        _IOW(SIFP_IOC_MAGIC, 10, u8)
+#define SIFP_IOC_ENABLE_IRQ   _IO(SIFP_IOC_MAGIC,  11)
+#define SIFP_IOC_DISABLE_IRQ  _IO(SIFP_IOC_MAGIC,  12)
+#define SIFP_IOC_WAIT_IRQ     _IOR(SIFP_IOC_MAGIC, 13, u8)
+#define SIFP_IOC_CLR_IRQ      _IO(SIFP_IOC_MAGIC,  14)
+#define SIFP_IOC_KEY_EVENT    _IOW(SIFP_IOC_MAGIC, 15, struct sifp_dev_key_t)
+#define SIFP_IOC_INIT         _IOR(SIFP_IOC_MAGIC, 16, struct sifp_dev_init_t)
+#define SIFP_IOC_DEINIT       _IO(SIFP_IOC_MAGIC,  17)
+#define SIFP_IOC_IRQ_STATUS   _IOR(SIFP_IOC_MAGIC, 18, u8)
+#define SIFP_IOC_DEBUG        _IOR(SIFP_IOC_MAGIC, 19, struct sifp_dev_debug_t)
+#define SIFP_IOC_SCR_STATUS   _IOR(SIFP_IOC_MAGIC, 20, u8)
+#define SIFP_IOC_GET_VER      _IOR(SIFP_IOC_MAGIC, 21, char[10])
+#define SIFP_IOC_SET_KMAP     _IOW(SIFP_IOC_MAGIC, 22, uint16_t[7])
+#define SIFP_IOC_ACQ_SPI      _IO(SIFP_IOC_MAGIC,  23)
+#define SIFP_IOC_RLS_SPI      _IO(SIFP_IOC_MAGIC,  24)
+#define SIFP_IOC_PKG_SIZE     _IOR(SIFP_IOC_MAGIC, 25, u8)
+#define SIFP_IOC_DBG_LEVEL    _IOWR(SIFP_IOC_MAGIC,26, u8)
+#define SIFP_IOC_WAKELOCK     _IOW(SIFP_IOC_MAGIC, 27, u8)
+#define SIFP_IOC_PWDN         _IOW(SIFP_IOC_MAGIC, 28, u8)
+#define SIFP_IOC_PROC_NODE    _IOW(SIFP_IOC_MAGIC, 29, char[SIFP_PROC_VND_LEN])
+#define SIFP_IOC_SET_FEATURE  _IOW(SIFP_IOC_MAGIC, 30, u8)
+
+static long tran_fp_silead_ioctl(struct tran_fp_data *d, unsigned int cmd, unsigned long arg)
+{
+	int retval = 0;
+
+	switch (cmd) {
+	case SIFP_IOC_INIT: {
+		struct sifp_dev_init_t init_data;
+		memset(&init_data, 0, sizeof(init_data));
+		init_data.mode = 0;
+		init_data.bits = 8;
+		init_data.delay = 0;
+		init_data.speed = 4000000;
+		strscpy(init_data.dev, "/dev/spidev0.0", sizeof(init_data.dev));
+		init_data.nl_id = TRAN_NETLINK_ROUTE;
+		init_data.dev_id = 0;
+		if (!d->power_is_on && d->power_onoff)
+			d->power_onoff(d, true);
+		if (d->reset)
+			d->reset(d, 5, 5);
+		if (copy_to_user((void __user *)arg, &init_data, sizeof(init_data)))
+			retval = -EFAULT;
+		break;
+	}
+	case SIFP_IOC_DEINIT:
+		if (d->disable_irq)
+			d->disable_irq(d);
+		break;
+	case SIFP_IOC_RESET: {
+		u8 delay = 5;
+		if (copy_from_user(&delay, (void __user *)arg, sizeof(delay)))
+			delay = 5;
+		if (delay < 2)
+			delay = 2;
+		if (d->reset)
+			d->reset(d, delay, 5);
+		break;
+	}
+	case SIFP_IOC_ENABLE_IRQ:
+		if (d->irq && g_tran_fp_req_irq_times == 0) {
+			retval = request_threaded_irq(d->irq, NULL, tran_irq,
+					IRQF_TRIGGER_RISING | IRQF_ONESHOT, "goodix_fp_irq", d);
+			if (!retval) {
+				g_tran_fp_req_irq_times = 1;
+				enable_irq_wake(d->irq);
+			}
+		} else if (d->enable_irq) {
+			d->enable_irq(d);
+		}
+		break;
+	case SIFP_IOC_DISABLE_IRQ:
+		if (d->disable_irq)
+			d->disable_irq(d);
+		break;
+	case SIFP_IOC_IRQ_STATUS: {
+		u8 st = (d->irq_gpio >= 0) ? (u8)gpio_get_value(d->irq_gpio) : 0;
+		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
+			retval = -EFAULT;
+		break;
+	}
+	case SIFP_IOC_SCR_STATUS: {
+		u8 st = 1;
+		if (copy_to_user((void __user *)arg, &st, sizeof(st)))
+			retval = -EFAULT;
+		break;
+	}
+	case SIFP_IOC_GET_VER: {
+		char ver[10] = "0.3.6";
+		if (copy_to_user((void __user *)arg, ver, sizeof(ver)))
+			retval = -EFAULT;
+		break;
+	}
+	case SIFP_IOC_ACQ_SPI:
+		if (d->spi_clk_on)
+			d->spi_clk_on(d);
+		break;
+	case SIFP_IOC_RLS_SPI:
+		if (d->spi_clk_off)
+			d->spi_clk_off(d);
+		break;
+	case SIFP_IOC_PWDN: {
+		u8 mode = 0;
+		if (copy_from_user(&mode, (void __user *)arg, sizeof(mode)))
+			mode = 0;
+		if (mode == 1 && d->power_onoff) {
+			d->power_onoff(d, false);
+		} else if (mode == 2 && d->power_onoff) {
+			d->power_onoff(d, false);
+			msleep(100);
+			d->power_onoff(d, true);
+		}
+		break;
+	}
+	case SIFP_IOC_WAKELOCK: {
+		u8 lock = 0;
+		if (!copy_from_user(&lock, (void __user *)arg, sizeof(lock)) && lock && d->tran_wakelock)
+			__pm_wakeup_event(d->tran_wakelock, msecs_to_jiffies(1500));
+		break;
+	}
+	case SIFP_IOC_PKG_SIZE: {
+		u8 sz = 0;
+		if (copy_to_user((void __user *)arg, &sz, sizeof(sz)))
+			retval = -EFAULT;
+		break;
+	}
+	case SIFP_IOC_CLR_IRQ:
+	case SIFP_IOC_WAIT_IRQ:
+	case SIFP_IOC_KEY_EVENT:
+	case SIFP_IOC_SET_KMAP:
+	case SIFP_IOC_PROC_NODE:
+	case SIFP_IOC_SET_FEATURE:
+	case SIFP_IOC_DBG_LEVEL:
+	case SIFP_IOC_DEBUG:
+		retval = 0;
+		break;
+	default:
+		retval = -ENOTTY;
+		break;
+	}
+	return retval;
+}
+
 static long tran_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 {
 	int	err = 0;
@@ -258,6 +429,12 @@ static long tran_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg
 		return -ESHUTDOWN;
 	}
 	mutex_lock(&tran_fp_datap->buf_lock);
+	if (_IOC_TYPE(cmd) == SIFP_IOC_MAGIC) {
+		retval = tran_fp_silead_ioctl(tran_fp_datap, cmd, arg);
+		mutex_unlock(&tran_fp_datap->buf_lock);
+		spi_dev_put(tran_fp_dev);
+		return retval;
+	}
 	switch (cmd) {
 		case TRAN_IOC_INIT:
 			TRAN_FP_INFO(" TRAN_IOC_INIT tran init======\n");

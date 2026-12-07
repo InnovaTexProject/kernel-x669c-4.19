@@ -22,7 +22,12 @@ CONFIG_CUSTOM_KERNEL_LCM="ft8057_hdp_dsi_vdo_skw_skw_x669c"
 CONFIG_LCM_WIDTH="720"
 CONFIG_LCM_HEIGHT="1612"
 CONFIG_MTK_LCM_PHYSICAL_ROTATION="0"
+# CONFIG_MTK_PWM is not set
 # CONFIG_DRM_VIRTIO_GPU is not set
+
+# === Camera (X669C 50MP Samsung S5KJN1 + 8MP Front Hi-556) & Flashlight (5-0063 strobe_main) ===
+CONFIG_CUSTOM_KERNEL_IMGSENSOR="tsppsnp1082_s5kjn1_mipi_raw ewypc5319_hi556_mipi_raw"
+CONFIG_MTK_FLASHLIGHT_AW36515=y
 
 # === Touchscreen (X669C SPI2 focaltech,fts FT8057, no TCL FW overwrite) ===
 CONFIG_INPUT_TOUCHSCREEN=y
@@ -96,12 +101,12 @@ CONFIG_MTK_GPU_SUPPORT=y
 CONFIG_MTK_GPU_VERSION="rgx doma m1.11ED5425693"
 CONFIG_MTK_GPU_COMMON_DVFS_SUPPORT=y
 
-# === KernelSU-Next (legacy non-GKI ARM64 syscall-table hook) ===
+# === KernelSU-Next (legacy non-GKI official manual hooks — 100% Manager v3.4.2 + su + modules) ===
 CONFIG_KSU=y
 # CONFIG_KSU_DEBUG is not set
-# CONFIG_KSU_MANUAL_HOOK is not set
+CONFIG_KSU_MANUAL_HOOK=y
 # CONFIG_KSU_KPROBES_HOOK is not set
-CONFIG_KSU_SYSCALL_TABLE_HOOK=y
+# CONFIG_KSU_SYSCALL_TABLE_HOOK is not set
 
 # === Kali NetHunter: Multi-Chipset USB Wi-Fi Monitor Mode & Packet Injection ===
 CONFIG_CFG80211=y

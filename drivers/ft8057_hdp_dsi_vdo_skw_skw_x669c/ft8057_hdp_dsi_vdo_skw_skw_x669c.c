@@ -509,8 +509,12 @@ static void lcm_init_power(void)
 	lcm_bias_suspended = false;
 }
 
+int __weak x669c_fts_gesture_enabled;
+
 static void lcm_suspend_power(void)
 {
+	if (x669c_fts_gesture_enabled)
+		return;
 	disp_dts_gpio_select_state(DTS_GPIO_STATE_LCD_BIAS_ENN0);
 	MDELAY(5);
 	disp_dts_gpio_select_state(DTS_GPIO_STATE_LCD_BIAS_ENP0);

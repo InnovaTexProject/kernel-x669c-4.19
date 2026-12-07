@@ -178,15 +178,69 @@ jobs:
           print("[OK] Patched drivers/power/supply/bq24158_v1.c for X669C awinic,aw32257 (6 safety fixes)")
 
           # 3h. Wire Focaltech_Touch_FT8057 to load X669C's own /vendor/firmware/focaltech_ts_fw.bin
-          #     via request_firmware() with a 10s retry loop waiting for /vendor mount,
-          #     NEVER flashing TCL BoraTF's built-in FT8057_GH6651_DZX.i firmware!
+          #     AND enable DT2W (FTS_GESTURE_EN=1 + /proc/gesture_function & /proc/gesture_state)!
           fts_cfg_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_config.h")
           fts_cfg = fts_cfg_path.read_text()
           old_esd = "#define FTS_ESDCHECK_EN                         1"
           new_esd = "#define FTS_ESDCHECK_EN                         0"
           assert old_esd in fts_cfg, "FTS_ESDCHECK_EN anchor not found"
           fts_cfg = fts_cfg.replace(old_esd, new_esd, 1)
+          old_gest = "#define FTS_GESTURE_EN                          0"
+          new_gest = "#define FTS_GESTURE_EN                          1"
+          assert old_gest in fts_cfg, "FTS_GESTURE_EN anchor not found"
+          fts_cfg = fts_cfg.replace(old_gest, new_gest, 1)
           fts_cfg_path.write_text(fts_cfg)
+
+          fts_gest_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_gesture.c")
+          fts_g = fts_gest_path.read_text()
+          if "x669c_fts_gesture_enabled" not in fts_g:
+              proc_code = (
+                  "\n#include <linux/proc_fs.h>\n"
+                  "int x669c_fts_gesture_enabled = 0;\n"
+                  "EXPORT_SYMBOL(x669c_fts_gesture_enabled);\n"
+                  "static struct proc_dir_entry *x669c_gest_func_proc;\n"
+                  "static struct proc_dir_entry *x669c_gest_state_proc;\n\n"
+                  "static ssize_t x669c_gest_read(struct file *f, char __user *buf, size_t count, loff_t *pos)\n"
+                  "{\n"
+                  "\tchar tmp[64];\n"
+                  "\tint len = scnprintf(tmp, sizeof(tmp), \"cc:%d;\\n\", x669c_fts_gesture_enabled ? 1 : 0);\n"
+                  "\treturn simple_read_from_buffer(buf, count, pos, tmp, len);\n"
+                  "}\n\n"
+                  "static ssize_t x669c_gest_write(struct file *f, const char __user *buf, size_t count, loff_t *pos)\n"
+                  "{\n"
+                  "\tchar kbuf[64];\n"
+                  "\tsize_t n = min(count, sizeof(kbuf) - 1);\n"
+                  "\tif (copy_from_user(kbuf, buf, n))\n"
+                  "\t\treturn -EFAULT;\n"
+                  "\tkbuf[n] = '\\0';\n"
+                  "\tif (strstr(kbuf, \"cc:1\") || strstr(kbuf, \"all:1\") || kbuf[0] == '1') {\n"
+                  "\t\tx669c_fts_gesture_enabled = 1;\n"
+                  "\t\tif (fts_data) fts_data->gesture_mode = ENABLE;\n"
+                  "\t} else if (strstr(kbuf, \"cc:0\") || strstr(kbuf, \"all:0\") || kbuf[0] == '0') {\n"
+                  "\t\tx669c_fts_gesture_enabled = 0;\n"
+                  "\t\tif (fts_data) fts_data->gesture_mode = DISABLE;\n"
+                  "\t}\n"
+                  "\treturn count;\n"
+                  "}\n\n"
+                  "static const struct file_operations x669c_gest_fops = {\n"
+                  "\t.owner = THIS_MODULE,\n"
+                  "\t.read = x669c_gest_read,\n"
+                  "\t.write = x669c_gest_write,\n"
+                  "};\n"
+              )
+              g_anchor = "int fts_gesture_init(struct fts_ts_data *ts_data)"
+              assert g_anchor in fts_g, "fts_gesture_init anchor not found"
+              fts_g = fts_g.replace(g_anchor, proc_code + "\n" + g_anchor, 1)
+              g_sysfs = "    fts_create_gesture_sysfs(ts_data->dev);"
+              assert g_sysfs in fts_g, "fts_create_gesture_sysfs anchor not found"
+              fts_g = fts_g.replace(
+                  g_sysfs,
+                  g_sysfs + '\n    x669c_gest_func_proc = proc_create("gesture_function", 0666, NULL, &x669c_gest_fops);\n'
+                  '    x669c_gest_state_proc = proc_create("gesture_state", 0666, NULL, &x669c_gest_fops);',
+                  1,
+              )
+              fts_gest_path.write_text(fts_g)
+          print("[OK] Enabled FT8057 DT2W (FTS_GESTURE_EN=1 + /proc/gesture_function)")
 
           fts_flash_path = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_flash.c")
           fts_fl = fts_flash_path.read_text()
@@ -278,26 +332,99 @@ jobs:
           ld_s = ldrv.find("#if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING)")
           ld_e = ldrv.find("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING")
           assert ld_s != -1 and ld_e != -1 and ld_e > ld_s, "mtk_leds_drv.c TCT limit block not found"
-          ldrv = ldrv[:ld_s] + "static unsigned int limit = 255;\n" + ldrv[ld_e + len("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING"):]
+          ldrv = ldrv[:ld_s] + "static unsigned int limit = 4095;\n" + ldrv[ld_e + len("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING"):]
+          # Stock X669C /sys/class/leds/lcd-backlight/max_brightness = 4095 (12-bit smooth dimming!)
+          old_clamp = "\tif (level > LED_FULL)\n\t\tlevel = LED_FULL;"
+          new_clamp = "\tif (type == MT65XX_LED_TYPE_LCD) {\n\t\tif (level > 4095)\n\t\t\tlevel = 4095;\n\t} else if (level > LED_FULL) {\n\t\tlevel = LED_FULL;\n\t}"
+          assert old_clamp in ldrv, "mtk_leds_drv.c LED_FULL clamp anchor not found"
+          ldrv = ldrv.replace(old_clamp, new_clamp, 1)
+          old_reg = "\t\tg_leds_data[i]->cdev.brightness_set = mt65xx_led_set;"
+          new_reg = (
+              "\t\tg_leds_data[i]->cdev.brightness_set = mt65xx_led_set;\n"
+              '\t\tif (strcmp(cust_led_list[i].name, "lcd-backlight") == 0)\n'
+              "\t\t\tg_leds_data[i]->cdev.max_brightness = 4095;"
+          )
+          assert old_reg in ldrv, "mtk_leds_drv.c brightness_set anchor not found"
+          ldrv = ldrv.replace(old_reg, new_reg, 1)
           leds_drv_path.write_text(ldrv)
 
-          # Fix broken TCL #if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING) in mt6765/mtk_leds.c:
-          # TCL wrapped disp_aal_notify_backlight_changed() inside that #if with NO #else,
-          # completely breaking the brightness slider whenever TCT_FEATURE_BACKLIGHT_MAPPING=n!
+          # Map 12-bit 0..4095 smoothly -> 10-bit 0..1023 for BOTH PQ and AAL backlight notify!
           mtk_leds_path = Path("kernel/drivers/misc/mediatek/leds/mt6765/mtk_leds.c")
           mleds = mtk_leds_path.read_text()
-          aal_s = mleds.find("#if  defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING)")
-          aal_e = mleds.find("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING", aal_s)
-          assert aal_s != -1 and aal_e != -1 and aal_e > aal_s, "mtk_leds.c TCT AAL backlight block not found"
-          std_aal = (
-              "\t\t\tdisp_aal_notify_backlight_changed((((1 <<\n"
-              "\t\t\t\t\tMT_LED_INTERNAL_LEVEL_BIT_CNT)\n"
-              "\t\t\t\t\t\t\t    - 1) * level +\n"
-              "\t\t\t\t\t\t\t   127) / 255);\n"
+          pq_s = mleds.find("//Begin add by jingqing.yan for PWM mapping2047 task11447795 20210819\n#if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING)\n\t\t\tdisp_pq_notify_backlight_changed(real_map_pwm);")
+          aal_e = mleds.find("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING", pq_s)
+          assert pq_s != -1 and aal_e != -1 and aal_e > pq_s, "mtk_leds.c PQ+AAL backlight block not found"
+          smooth_bl = (
+              "\t\t\t{\n"
+              "\t\t\t\tint bl_1023 = (level <= 0) ? 0 : (((level * 1023) + 2047) / 4095);\n"
+              "\t\t\t\tif (level > 0 && bl_1023 == 0)\n"
+              "\t\t\t\t\tbl_1023 = 1;\n"
+              "\t\t\t\tif (bl_1023 > 1023)\n"
+              "\t\t\t\t\tbl_1023 = 1023;\n"
+              "\t\t\t\tdisp_pq_notify_backlight_changed(bl_1023);\n"
+              "\t\t\t\tdisp_aal_notify_backlight_changed(bl_1023);\n"
+              "\t\t\t}\n"
           )
-          mleds = mleds[:aal_s] + std_aal + mleds[aal_e + len("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING"):]
+          mleds = mleds[:pq_s] + smooth_bl + mleds[aal_e + len("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING"):]
           mtk_leds_path.write_text(mleds)
-          print("[OK] Restored standard Linux enum led_brightness, limit=255 & mtk_leds.c AAL backlight notify")
+
+          # Fix X669C inverted front notification LED (CONFIG_TRAN_LED_ISINK_REVERT=y, 1:1 from stock boot_a_backup.img @ 0xffffff8008a13a20)
+          pmic_led_path = Path("kernel/drivers/misc/mediatek/leds/leds-mt6357.c")
+          pled = pmic_led_path.read_text()
+          old_pbr = (
+              "\tif (!led->current_brightness && brightness) {\n"
+              "\t\tret = mt6357_led_hw_on(cdev, brightness);\n"
+              "\t\tif (ret < 0)\n"
+              "\t\t\tgoto out;\n"
+              "\t} else if (brightness) {\n"
+              "\t\tret = mt6357_led_hw_brightness(cdev, brightness);\n"
+              "\t\tif (ret < 0)\n"
+              "\t\t\tgoto out;\n"
+              "\t} else {\n"
+              "\t\tret = mt6357_led_hw_off(cdev);\n"
+              "\t\tif (ret < 0)\n"
+              "\t\t\tgoto out;\n"
+              "\t}"
+          )
+          new_pbr = (
+              "\t/* X669C CONFIG_TRAN_LED_ISINK_REVERT: active-low front LED polarity */\n"
+              "\tif (brightness) {\n"
+              "\t\tret = mt6357_led_hw_off(cdev);\n"
+              "\t\tif (ret < 0)\n"
+              "\t\t\tgoto out;\n"
+              "\t} else {\n"
+              "\t\tret = mt6357_led_hw_on(cdev, 255);\n"
+              "\t\tif (ret < 0)\n"
+              "\t\t\tgoto out;\n"
+              "\t}"
+          )
+          assert old_pbr in pled, "leds-mt6357.c mt6357_led_set_brightness anchor not found"
+          pled = pled.replace(old_pbr, new_pbr, 1)
+          pmic_led_path.write_text(pled)
+
+          # Fix Speaker Audio: move mt6357-accdet to late_initcall so mt-snd-card ALWAYS claims ALSA Card 0 (pcmC0D*)!
+          accdet_path = Path("kernel/sound/soc/codecs/mt6357-accdet.c")
+          acc = accdet_path.read_text()
+          assert "module_init(accdet_soc_init);" in acc, "mt6357-accdet.c module_init anchor not found"
+          acc = acc.replace("module_init(accdet_soc_init);", "late_initcall(accdet_soc_init);", 1)
+          accdet_path.write_text(acc)
+
+          # Fix Camera sensor names so X669C camerahalserver matches s5kjn1_mipi_raw & hi556_mipi_raw!
+          kdi_path = Path("kernel/drivers/misc/mediatek/imgsensor/inc/kd_imgsensor.h")
+          kdi = kdi_path.read_text()
+          assert '"tsppsnp1082_s5kjn1_mipi_raw"' in kdi and '"ewypc5319_hi556_mipi_raw"' in kdi, "kd_imgsensor.h camera names not found"
+          kdi = kdi.replace('"tsppsnp1082_s5kjn1_mipi_raw"', '"s5kjn1_mipi_raw"', 1)
+          kdi = kdi.replace('"ewypc5319_hi556_mipi_raw"', '"hi556_mipi_raw"', 1)
+          kdi_path.write_text(kdi)
+
+          # Kill 90fps kernel WARN_ON stack-trace storm in fpsgo xgf.c (fixes PIN lag & volume button delay!)
+          xgf_path = Path("kernel/drivers/misc/mediatek/performance/fpsgo_v3/fbt/src/xgf.c")
+          xgf = xgf_path.read_text()
+          assert "WARN_ON(!xgf_est_runtime_fp);" in xgf, "xgf.c WARN_ON anchor not found"
+          xgf = xgf.replace("WARN_ON(!xgf_est_runtime_fp);", "WARN_ON_ONCE(!xgf_est_runtime_fp);", 1)
+          xgf = xgf.replace("WARN_ON(!xgf_stat_xchg_fp);", "WARN_ON_ONCE(!xgf_stat_xchg_fp);", 1)
+          xgf_path.write_text(xgf)
+          print("[OK] Fixed 12-bit smooth backlight (4095), ISINK revert LED, ALSA Card 0 speaker, Camera names & 90fps FPSGO WARN_ON storm")
 
           # 3i-b. Wire X669C Transsion Silead SPI Fingerprint driver (drivers/tran_fp -> /dev/silead_fp)
           import shutil
@@ -640,10 +767,8 @@ jobs:
           sth_path.write_text(sth)
           print("[OK] Patched KernelSU-Next syscall_table_hook.c with direct arm64 sys_call_table fallback")
 
-          # Hook sys_reboot in kernel/reboot.c for KernelSU-Next supercall fd handshake!
-          # In CONFIG_KSU_SYSCALL_TABLE_HOOK mode, KSU_KPROBES_HOOK is not defined so
-          # ksu_supercalls_init() does NOT register reboot_kp — without this hook,
-          # KernelSU-Next Manager v3.x cannot open the anon_ksu fd via reboot(KSU_INSTALL_MAGIC1).
+          # Official KernelSU-Next legacy CONFIG_KSU_MANUAL_HOOK=y — ALL 6 hooks:
+          # 1. kernel/reboot.c (supercall fd handshake for Manager v3.4.2)
           rb_path = Path("kernel/reboot.c")
           rb = rb_path.read_text()
           rb_anchor = (
@@ -667,7 +792,149 @@ jobs:
           assert rb_anchor in rb, "kernel/reboot.c SYSCALL_DEFINE4(reboot) anchor not found"
           rb = rb.replace(rb_anchor, rb_patch, 1)
           rb_path.write_text(rb)
-          print("[OK] Hooked ksu_handle_sys_reboot() in kernel/reboot.c for KernelSU-Next Manager v3.x")
+
+          # 2. fs/exec.c (ksud on_post_fs_data + track_throne + sucompat execveat)
+          ex_path = Path("fs/exec.c")
+          ex = ex_path.read_text()
+          ex_anchor = (
+              "static int do_execveat_common(int fd, struct filename *filename,\n"
+              "\t\t\t      struct user_arg_ptr argv,\n"
+              "\t\t\t      struct user_arg_ptr envp,\n"
+              "\t\t\t      int flags)\n"
+              "{\n"
+              "\treturn __do_execve_file(fd, filename, argv, envp, flags, NULL);\n"
+              "}"
+          )
+          ex_patch = (
+              "#ifdef CONFIG_KSU\n"
+              "extern bool ksu_execveat_hook __read_mostly;\n"
+              "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
+              "\t\t\t       void *envp, int *flags);\n"
+              "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
+              "\t\t\t\t\tvoid *argv, void *envp, int *flags);\n"
+              "#endif\n"
+              "static int do_execveat_common(int fd, struct filename *filename,\n"
+              "\t\t\t      struct user_arg_ptr argv,\n"
+              "\t\t\t      struct user_arg_ptr envp,\n"
+              "\t\t\t      int flags)\n"
+              "{\n"
+              "#ifdef CONFIG_KSU\n"
+              "\tif (unlikely(ksu_execveat_hook))\n"
+              "\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
+              "\telse\n"
+              "\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
+              "#endif\n"
+              "\treturn __do_execve_file(fd, filename, argv, envp, flags, NULL);\n"
+              "}"
+          )
+          assert ex_anchor in ex, "fs/exec.c do_execveat_common anchor not found"
+          ex = ex.replace(ex_anchor, ex_patch, 1)
+          ex_path.write_text(ex)
+
+          # 3. fs/read_write.c (init.rc injection for ksud post-fs-data)
+          rw_path = Path("fs/read_write.c")
+          rw = rw_path.read_text()
+          rw_anchor = (
+              "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)\n"
+              "{\n"
+              "\tssize_t ret;"
+          )
+          rw_patch = (
+              "#ifdef CONFIG_KSU\n"
+              "extern bool ksu_vfs_read_hook __read_mostly;\n"
+              "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
+              "\t\t\t       size_t *count_ptr, loff_t **pos);\n"
+              "#endif\n"
+              + rw_anchor + "\n\n"
+              "#ifdef CONFIG_KSU\n"
+              "\tif (unlikely(ksu_vfs_read_hook))\n"
+              "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
+              "#endif"
+          )
+          assert rw_anchor in rw, "fs/read_write.c vfs_read anchor not found"
+          rw = rw.replace(rw_anchor, rw_patch, 1)
+          rw_path.write_text(rw)
+
+          # 4. fs/open.c (sucompat faccessat)
+          op_path = Path("fs/open.c")
+          op = op_path.read_text()
+          op_anchor = (
+              "long do_faccessat(int dfd, const char __user *filename, int mode)\n"
+              "{\n"
+              "\tconst struct cred *old_cred;\n"
+              "\tstruct cred *override_cred;\n"
+              "\tstruct path path;\n"
+              "\tstruct inode *inode;\n"
+              "\tstruct vfsmount *mnt;\n"
+              "\tint res;\n"
+              "\tunsigned int lookup_flags = LOOKUP_FOLLOW;"
+          )
+          op_patch = (
+              "#ifdef CONFIG_KSU\n"
+              "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,\n"
+              "\t\t\t\tint *mode, int *flags);\n"
+              "#endif\n"
+              + op_anchor + "\n\n"
+              "#ifdef CONFIG_KSU\n"
+              "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
+              "#endif"
+          )
+          assert op_anchor in op, "fs/open.c do_faccessat anchor not found"
+          op = op.replace(op_anchor, op_patch, 1)
+          op_path.write_text(op)
+
+          # 5. fs/stat.c (sucompat vfs_statx)
+          st_path = Path("fs/stat.c")
+          st = st_path.read_text()
+          st_anchor = (
+              "int vfs_statx(int dfd, const char __user *filename, int flags,\n"
+              "\t      struct kstat *stat, u32 request_mask)\n"
+              "{\n"
+              "\tstruct path path;\n"
+              "\tint error = -EINVAL;\n"
+              "\tunsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;"
+          )
+          st_patch = (
+              "#ifdef CONFIG_KSU\n"
+              "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
+              "#endif\n"
+              + st_anchor + "\n\n"
+              "#ifdef CONFIG_KSU\n"
+              "\tksu_handle_stat(&dfd, &filename, &flags);\n"
+              "#endif"
+          )
+          assert st_anchor in st, "fs/stat.c vfs_statx anchor not found"
+          st = st.replace(st_anchor, st_patch, 1)
+          st_path.write_text(st)
+
+          # 6. drivers/input/input.c (Vol-Down safemode hook)
+          in_path = Path("drivers/input/input.c")
+          inp = in_path.read_text()
+          in_anchor = (
+              "static void input_handle_event(struct input_dev *dev,\n"
+              "\t\t\t       unsigned int type, unsigned int code, int value)\n"
+              "{\n"
+              "\tint disposition = input_get_disposition(dev, type, code, &value);"
+          )
+          in_patch = (
+              "#ifdef CONFIG_KSU\n"
+              "extern bool ksu_input_hook __read_mostly;\n"
+              "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code,\n"
+              "\t\t\t\t\t int *value);\n"
+              "#endif\n"
+              "static void input_handle_event(struct input_dev *dev,\n"
+              "\t\t\t       unsigned int type, unsigned int code, int value)\n"
+              "{\n"
+              "#ifdef CONFIG_KSU\n"
+              "\tif (unlikely(ksu_input_hook))\n"
+              "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
+              "#endif\n"
+              "\tint disposition = input_get_disposition(dev, type, code, &value);"
+          )
+          assert in_anchor in inp, "drivers/input/input.c input_handle_event anchor not found"
+          inp = inp.replace(in_anchor, in_patch, 1)
+          in_path.write_text(inp)
+          print("[OK] Wired all 6 official KernelSU-Next CONFIG_KSU_MANUAL_HOOK hooks")
           PY
           ls -la drivers/kernelsu
           grep -n kernelsu drivers/Makefile drivers/Kconfig
@@ -714,6 +981,10 @@ jobs:
               b"focaltech_ts_fw.bin",
               b"silead_fp",
               b"tran_fp_probe",
+              b"aw36515",
+              b"s5kjn1_mipi_raw",
+              b"hi556_mipi_raw",
+              b"gesture_function",
               b"Trustonic",
               b"mobicore-user",
               b"mtk_charger",
