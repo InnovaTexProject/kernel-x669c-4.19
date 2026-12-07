@@ -809,7 +809,8 @@ jobs:
           ldrv = ldrv.replace(old_pret, new_pret, 1)
           leds_drv_path.write_text(ldrv)
 
-          # Map 12-bit 0..4095 smoothly -> 10-bit 0..1023 for BOTH PQ and AAL backlight notify!
+          # Keep 10-bit 0..1023 for PQ, pass native 12-bit 0..4095 to AAL (libaal_cust.so BacklightBits=12 & identity dimmingVirtual10ToPhysical12),
+          # and map AAL's 0..4095 FinalBacklight -> 0..1023 hardware DISP_PWM duty in ddp_pwm.c for dimmer min (8/1023) & full max (1023/1023)!
           mtk_leds_path = Path("kernel/drivers/misc/mediatek/leds/mt6765/mtk_leds.c")
           mleds = mtk_leds_path.read_text()
           pq_s = mleds.find("//Begin add by jingqing.yan for PWM mapping2047 task11447795 20210819\n#if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING)\n\t\t\tdisp_pq_notify_backlight_changed(real_map_pwm);")
@@ -817,17 +818,77 @@ jobs:
           assert pq_s != -1 and aal_e != -1 and aal_e > pq_s, "mtk_leds.c PQ+AAL backlight block not found"
           smooth_bl = (
               "\t\t\t{\n"
-              "\t\t\t\tint bl_1023 = (level <= 0) ? 0 : (((level * 1023) + 2047) / 4095);\n"
-              "\t\t\t\tif (level > 0 && bl_1023 == 0)\n"
+              "\t\t\t\tint bl_4095 = (level <= 0) ? 0 : ((level > 4095) ? 4095 : level);\n"
+              "\t\t\t\tint bl_1023 = (bl_4095 <= 0) ? 0 : (((bl_4095 * 1023) + 2047) / 4095);\n"
+              "\t\t\t\tif (bl_4095 > 0 && bl_1023 == 0)\n"
               "\t\t\t\t\tbl_1023 = 1;\n"
               "\t\t\t\tif (bl_1023 > 1023)\n"
               "\t\t\t\t\tbl_1023 = 1023;\n"
               "\t\t\t\tdisp_pq_notify_backlight_changed(bl_1023);\n"
-              "\t\t\t\tdisp_aal_notify_backlight_changed(bl_1023);\n"
+              "\t\t\t\tdisp_aal_notify_backlight_changed(bl_4095);\n"
               "\t\t\t}\n"
           )
           mleds = mleds[:pq_s] + smooth_bl + mleds[aal_e + len("#endif//CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING"):]
           mtk_leds_path.write_text(mleds)
+
+          ddp_pwm_path = Path("kernel/drivers/misc/mediatek/video/common/pwm10/ddp_pwm.c")
+          dpwm = ddp_pwm_path.read_text()
+          old_max2 = "static atomic_t g_pwm_max_backlight[PWM_TOTAL_MODULE_NUM] = {\n\tATOMIC_INIT(1023), ATOMIC_INIT(1023) };"
+          new_max2 = "static atomic_t g_pwm_max_backlight[PWM_TOTAL_MODULE_NUM] = {\n\tATOMIC_INIT(4095), ATOMIC_INIT(4095) };"
+          old_max1 = "static atomic_t g_pwm_max_backlight[PWM_TOTAL_MODULE_NUM] = {\n\tATOMIC_INIT(1023) };"
+          new_max1 = "static atomic_t g_pwm_max_backlight[PWM_TOTAL_MODULE_NUM] = {\n\tATOMIC_INIT(4095) };"
+          assert old_max2 in dpwm and old_max1 in dpwm, "ddp_pwm.c g_pwm_max_backlight anchors not found"
+          dpwm = dpwm.replace(old_max2, new_max2, 1).replace(old_max1, new_max1, 1)
+
+          old_remap = "static int disp_pwm_level_remap(enum disp_pwm_id_t id, int level_1024)\n{\n\treturn level_1024;\n}"
+          new_remap = (
+              "static int disp_pwm_level_remap(enum disp_pwm_id_t id, int level_1024)\n"
+              "{\n"
+              "\t/* Map 12-bit 0..4095 (AAL MinOutBL=128) -> 10-bit 0..1023 hardware PWM duty */\n"
+              "\tif (level_1024 <= 0)\n"
+              "\t\treturn 0;\n"
+              "\tif (level_1024 <= 128)\n"
+              "\t\treturn 6 + (((level_1024 - 1) * 2) / 127);\n"
+              "\tif (level_1024 > 4095)\n"
+              "\t\tlevel_1024 = 4095;\n"
+              "\treturn 8 + (((level_1024 - 128) * 1015 + 1983) / 3967);\n"
+              "}"
+          )
+          assert old_remap in dpwm, "ddp_pwm.c disp_pwm_level_remap anchor not found"
+          dpwm = dpwm.replace(old_remap, new_remap, 1)
+          ddp_pwm_path.write_text(dpwm)
+
+          ddp_aal_path = Path("kernel/drivers/misc/mediatek/video/common/aal30/ddp_aal.c")
+          daal = ddp_aal_path.read_text()
+          old_aal_set = (
+              "\tif (atomic_read(&g_aal_backlight_notified) == 0)\n"
+              "\t\tbacklight_value = 0;\n\n"
+              "\tif (ret == 0)\n"
+              "\t\tret |= disp_pwm_set_backlight_cmdq(DISP_PWM0,\n"
+              "\t\t\tbacklight_value, cmdq);"
+          )
+          new_aal_set = (
+              "\t{\n"
+              "\t\tint target_bl = atomic_read(&g_aal_backlight_notified);\n\n"
+              "\t\tif (target_bl == 0) {\n"
+              "\t\t\tbacklight_value = 0;\n"
+              "\t\t} else if (backlight_value > 0 && target_bl >= 3200) {\n"
+              "\t\t\t/* Bypass CABC/ESS ceiling near max slider so 100% reaches true 4095 -> 1023 PWM */\n"
+              "\t\t\tint boost = ((target_bl - 3200) * 60) / 895;\n"
+              "\t\t\tint boosted = (backlight_value * (100 + boost)) / 100;\n\n"
+              "\t\t\tif (boosted > target_bl)\n"
+              "\t\t\t\tboosted = target_bl;\n"
+              "\t\t\tif (boosted > backlight_value)\n"
+              "\t\t\t\tbacklight_value = boosted;\n"
+              "\t\t}\n"
+              "\t}\n\n"
+              "\tif (ret == 0)\n"
+              "\t\tret |= disp_pwm_set_backlight_cmdq(DISP_PWM0,\n"
+              "\t\t\tbacklight_value, cmdq);"
+          )
+          assert old_aal_set in daal, "ddp_aal.c disp_aal_set_param anchor not found"
+          daal = daal.replace(old_aal_set, new_aal_set, 1)
+          ddp_aal_path.write_text(daal)
 
           # Fix X669C inverted front notification LED (CONFIG_TRAN_LED_ISINK_REVERT=y, 1:1 from stock boot_a_backup.img @ 0xffffff8008a13a20)
           pmic_led_path = Path("kernel/drivers/misc/mediatek/leds/leds-mt6357.c")
