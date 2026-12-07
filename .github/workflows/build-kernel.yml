@@ -391,7 +391,7 @@ jobs:
           # 1:1 from stock X669C boot_a_backup.img @ 0xffffff8008c2ae54:
           # Transsion XOS DT2W listens for KEY_F13 (0xb7=183) + ioctl _IOR('G', 6, ...) OBTAIN_GESTURE_DATA -> {0xcc,0,0,0}!
           old_kgu = "#define KEY_GESTURE_U                           KEY_U"
-          new_kgu = "#define KEY_GESTURE_U                           KEY_F13"
+          new_kgu = "#define KEY_GESTURE_U                           KEY_F13\nstatic unsigned char x669c_gesture_buf[4] = {0xcc, 0x00, 0x00, 0x00};"
           assert old_kgu in fts_g, "KEY_GESTURE_U anchor not found"
           fts_g = fts_g.replace(old_kgu, new_kgu, 1)
           if "x669c_fts_gesture_enabled" not in fts_g:
@@ -400,7 +400,6 @@ jobs:
                   "#include <linux/ioctl.h>\n"
                   "int x669c_fts_gesture_enabled = 1;\n"
                   "EXPORT_SYMBOL(x669c_fts_gesture_enabled);\n"
-                  "static unsigned char x669c_gesture_buf[4] = {0xcc, 0x00, 0x00, 0x00};\n"
                   "static struct proc_dir_entry *x669c_gest_func_proc;\n"
                   "static struct proc_dir_entry *x669c_gest_state_proc;\n\n"
                   "static ssize_t x669c_gest_read(struct file *f, char __user *buf, size_t count, loff_t *pos)\n"
