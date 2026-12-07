@@ -55,8 +55,8 @@
 
 static DEFINE_MUTEX(ocp81375_mutex);
 static int ocp81375_use_count;
-static int ocp81375_level_ch1 = -1;
-static int ocp81375_level_ch2 = -1;
+static int ocp81375_level_ch1 = 2;
+static int ocp81375_level_ch2 = 2;
 static unsigned char ocp81375_reg_enable;
 
 static struct i2c_client *ocp81375_i2c_client;
@@ -66,7 +66,7 @@ static struct pinctrl_state *ocp81375_hwen_low;
 
 static struct hrtimer ocp81375_timer_ch1;
 static struct hrtimer ocp81375_timer_ch2;
-static unsigned int ocp81375_timeout_ms[OCP81375_CHANNEL_NUM] = {400, 400};
+static unsigned int ocp81375_timeout_ms[OCP81375_CHANNEL_NUM] = {0, 0};
 static struct work_struct ocp81375_work_ch1;
 static struct work_struct ocp81375_work_ch2;
 
@@ -169,19 +169,36 @@ static int ocp81375_enable(int channel)
 {
 	int level = (channel == OCP81375_CHANNEL_CH1) ?
 		ocp81375_level_ch1 : ocp81375_level_ch2;
+	/*
+	 * X669C hardware wiring (verified live on device):
+	 *   CH0 (type=0, Rear/Main) -> OCP81375 LED2 (regs 0x04/0x06, enable bit 0x02)
+	 *   CH1 (type=1, Front/Sub) -> OCP81375 LED1 (regs 0x03/0x05, enable bit 0x01)
+	 */
 	u8 led_bit = (channel == OCP81375_CHANNEL_CH1) ?
-		OCP81375_ENABLE_LED1 : OCP81375_ENABLE_LED2;
+		OCP81375_ENABLE_LED2 : OCP81375_ENABLE_LED1;
 
 	if (level < 0)
-		level = 0;
+		level = 2;
+	level = ocp81375_verify_level(level);
 
-	/* Always ensure HWEN is HIGH and boost/timing configured */
+	/*
+	 * Always re-assert HWEN HIGH and re-program boost, timing, and current registers
+	 * because pulling HWEN LOW in disable() resets all OCP81375 I2C registers!
+	 */
 	ocp81375_pinctrl_set(1);
-	udelay(1000);
+	udelay(2000);
+	ocp81375_write_reg(OCP81375_REG_BOOST_CONF, 0x09);
+	ocp81375_write_reg(OCP81375_REG_TIMING_CONF, 0x1F);
 
 	if (ocp81375_is_torch(level)) {
+		ocp81375_write_reg(
+			(channel == OCP81375_CHANNEL_CH1) ? OCP81375_REG_LED2_TORCH : OCP81375_REG_LED1_TORCH,
+			ocp81375_torch_level[level]);
 		ocp81375_reg_enable = (ocp81375_reg_enable & 0x03) | OCP81375_MODE_TORCH | led_bit;
 	} else {
+		ocp81375_write_reg(
+			(channel == OCP81375_CHANNEL_CH1) ? OCP81375_REG_LED2_FLASH : OCP81375_REG_LED1_FLASH,
+			ocp81375_flash_level[level]);
 		ocp81375_reg_enable = (ocp81375_reg_enable & 0x03) | OCP81375_MODE_FLASH | led_bit;
 	}
 	return ocp81375_write_reg(OCP81375_REG_ENABLE, ocp81375_reg_enable);
@@ -190,7 +207,7 @@ static int ocp81375_enable(int channel)
 static int ocp81375_disable(int channel)
 {
 	u8 led_bit = (channel == OCP81375_CHANNEL_CH1) ?
-		OCP81375_ENABLE_LED1 : OCP81375_ENABLE_LED2;
+		OCP81375_ENABLE_LED2 : OCP81375_ENABLE_LED1;
 
 	ocp81375_reg_enable &= ~led_bit;
 	if ((ocp81375_reg_enable & (OCP81375_ENABLE_LED1 | OCP81375_ENABLE_LED2)) == 0) {
@@ -210,18 +227,20 @@ static int ocp81375_set_level(int channel, int level)
 	udelay(1000);
 
 	if (channel == OCP81375_CHANNEL_CH1) {
+		/* CH0 = Rear -> LED2 */
 		ocp81375_level_ch1 = level;
-		if (ocp81375_is_torch(level)) {
-			ocp81375_write_reg(OCP81375_REG_LED1_TORCH, ocp81375_torch_level[level]);
-		} else {
-			ocp81375_write_reg(OCP81375_REG_LED1_FLASH, ocp81375_flash_level[level]);
-		}
-	} else if (channel == OCP81375_CHANNEL_CH2) {
-		ocp81375_level_ch2 = level;
 		if (ocp81375_is_torch(level)) {
 			ocp81375_write_reg(OCP81375_REG_LED2_TORCH, ocp81375_torch_level[level]);
 		} else {
 			ocp81375_write_reg(OCP81375_REG_LED2_FLASH, ocp81375_flash_level[level]);
+		}
+	} else if (channel == OCP81375_CHANNEL_CH2) {
+		/* CH1 = Front -> LED1 */
+		ocp81375_level_ch2 = level;
+		if (ocp81375_is_torch(level)) {
+			ocp81375_write_reg(OCP81375_REG_LED1_TORCH, ocp81375_torch_level[level]);
+		} else {
+			ocp81375_write_reg(OCP81375_REG_LED1_FLASH, ocp81375_flash_level[level]);
 		}
 	} else {
 		return -EINVAL;
@@ -283,7 +302,10 @@ static int ocp81375_ioctl(unsigned int cmd, unsigned long arg)
 	case FLASH_IOC_SET_ONOFF:
 		mutex_lock(&ocp81375_mutex);
 		if (fl_arg->arg == 1) {
-			if (ocp81375_timeout_ms[channel]) {
+			int cur_lvl = (channel == OCP81375_CHANNEL_CH1) ?
+				ocp81375_level_ch1 : ocp81375_level_ch2;
+			/* Only enforce auto-off hrtimer for high-current FLASH mode, NOT continuous Torch */
+			if (ocp81375_timeout_ms[channel] && !ocp81375_is_torch(cur_lvl)) {
 				s = ocp81375_timeout_ms[channel] / 1000;
 				ns = (ocp81375_timeout_ms[channel] % 1000) * 1000000;
 				ktime = ktime_set(s, ns);

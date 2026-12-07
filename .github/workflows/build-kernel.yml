@@ -191,7 +191,9 @@ jobs:
 
           old_enc = "static int bq24158_enable_charging(struct charger_device *chg_dev, bool en)\n{\n\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n\tdev_dbg(bq->dev, \"%s: en=%d\\n\", __func__, en);"
           new_enc = (
-              "static bool g_x669c_otg_active;\n\n"
+              "static bool g_x669c_otg_active;\n"
+              "bool x669c_is_otg_active(void)\n{\n\treturn g_x669c_otg_active;\n}\n"
+              "EXPORT_SYMBOL(x669c_is_otg_active);\n\n"
               "static int bq24158_enable_charging(struct charger_device *chg_dev, bool en)\n{\n"
               "\tstruct bq24158_device *bq = charger_get_data(chg_dev);\n\tint ret = 0;\n\n"
               "\tif (g_x669c_otg_active) {\n\t\tdev_dbg(bq->dev, \"X669C: skip enable_charging(%d) during OTG\\n\", en);\n\t\treturn 0;\n\t}\n"
@@ -263,6 +265,46 @@ jobs:
           assert old_isv in bq, "bq24158_v1 is_enabled_vbus anchor not found"
           bq = bq.replace(old_isv, new_isv, 1)
           bq_path.write_text(bq)
+
+          # Suppress fake "Charging" status in Android when AW32257 5V OTG boost is active!
+          chgdet_path = Path("kernel/drivers/power/supply/mediatek/charger/mtk_chg_type_det.c")
+          cdet = chgdet_path.read_text()
+          old_cd_hdr = "/* Power Supply Functions */"
+          new_cd_hdr = "extern bool x669c_is_otg_active(void);\n\n/* Power Supply Functions */"
+          assert old_cd_hdr in cdet, "mtk_chg_type_det.c header anchor not found"
+          cdet = cdet.replace(old_cd_hdr, new_cd_hdr, 1)
+          old_cd_on1 = "\tcase POWER_SUPPLY_PROP_ONLINE:\n\t\tval->intval = 0;\n\t\t/* Force to 1 in all charger type */\n\t\tif (mtk_chg->chg_type != CHARGER_UNKNOWN)\n\t\t\tval->intval = 1;\n\t\tbreak;"
+          new_cd_on1 = "\tcase POWER_SUPPLY_PROP_ONLINE:\n\t\tval->intval = 0;\n\t\t/* Force to 1 in all charger type (unless OTG 5V boost active) */\n\t\tif (!x669c_is_otg_active() && mtk_chg->chg_type != CHARGER_UNKNOWN)\n\t\t\tval->intval = 1;\n\t\tbreak;"
+          assert old_cd_on1 in cdet, "mtk_chg_type_det.c mt_charger_get_property anchor not found"
+          cdet = cdet.replace(old_cd_on1, new_cd_on1, 1)
+          old_cd_set = "\tcase POWER_SUPPLY_PROP_ONLINE:\n\t\tmtk_chg->chg_online = val->intval;\n\t\tmt_charger_online(mtk_chg);\n\t\treturn 0;\n\tcase POWER_SUPPLY_PROP_CHARGE_TYPE:\n\t\tmtk_chg->chg_type = val->intval;"
+          new_cd_set = (
+              "\tcase POWER_SUPPLY_PROP_ONLINE:\n"
+              "\t\tmtk_chg->chg_online = x669c_is_otg_active() ? 0 : val->intval;\n"
+              "\t\tmt_charger_online(mtk_chg);\n"
+              "\t\treturn 0;\n"
+              "\tcase POWER_SUPPLY_PROP_CHARGE_TYPE:\n"
+              "\t\tmtk_chg->chg_type = x669c_is_otg_active() ? CHARGER_UNKNOWN : val->intval;"
+          )
+          assert old_cd_set in cdet, "mtk_chg_type_det.c mt_charger_set_property anchor not found"
+          cdet = cdet.replace(old_cd_set, new_cd_set, 1)
+          old_cd_ac = "\tcase POWER_SUPPLY_PROP_ONLINE:\n\t\tval->intval = 0;\n\t\t/* Force to 1 in all charger type */\n\t\tif (mtk_chg->chg_type != CHARGER_UNKNOWN)\n\t\t\tval->intval = 1;\n\t\t/* Reset to 0 if charger type is USB */"
+          new_cd_ac = "\tcase POWER_SUPPLY_PROP_ONLINE:\n\t\tval->intval = 0;\n\t\t/* Force to 1 in all charger type */\n\t\tif (!x669c_is_otg_active() && mtk_chg->chg_type != CHARGER_UNKNOWN)\n\t\t\tval->intval = 1;\n\t\t/* Reset to 0 if charger type is USB */"
+          assert old_cd_ac in cdet, "mtk_chg_type_det.c mt_ac_get_property anchor not found"
+          cdet = cdet.replace(old_cd_ac, new_cd_ac, 1)
+          old_cd_usb = "\tcase POWER_SUPPLY_PROP_ONLINE:\n\t\tif ((mtk_chg->chg_type == STANDARD_HOST) ||\n\t\t\t(mtk_chg->chg_type == CHARGING_HOST))\n\t\t\tval->intval = 1;"
+          new_cd_usb = "\tcase POWER_SUPPLY_PROP_ONLINE:\n\t\tif (!x669c_is_otg_active() && ((mtk_chg->chg_type == STANDARD_HOST) ||\n\t\t\t(mtk_chg->chg_type == CHARGING_HOST)))\n\t\t\tval->intval = 1;"
+          assert old_cd_usb in cdet, "mtk_chg_type_det.c mt_usb_get_property anchor not found"
+          cdet = cdet.replace(old_cd_usb, new_cd_usb, 1)
+          old_cd_stat = "bool pmic_chrdet_status(void)\n{\n\tif (upmu_is_chr_det())\n\t\treturn true;"
+          new_cd_stat = "bool pmic_chrdet_status(void)\n{\n\tif (x669c_is_otg_active())\n\t\treturn false;\n\tif (upmu_is_chr_det())\n\t\treturn true;"
+          assert old_cd_stat in cdet, "mtk_chg_type_det.c pmic_chrdet_status anchor not found"
+          cdet = cdet.replace(old_cd_stat, new_cd_stat, 1)
+          old_cd_gt = "\tmtk_chg = power_supply_get_drvdata(psy);\n\treturn mtk_chg->chg_type;"
+          new_cd_gt = "\tmtk_chg = power_supply_get_drvdata(psy);\n\tif (x669c_is_otg_active())\n\t\treturn CHARGER_UNKNOWN;\n\treturn mtk_chg->chg_type;"
+          assert old_cd_gt in cdet, "mtk_chg_type_det.c mt_get_charger_type anchor not found"
+          cdet = cdet.replace(old_cd_gt, new_cd_gt, 1)
+          chgdet_path.write_text(cdet)
 
           # Wire Always-On Auto-Detect OTG (Android 14+ style DRP):
           # X669C RT1711H DT already uses TYPEC_ROLE_TRY_SNK (0x05), so musb_dr.c receives MUSB_ID_GROUND
@@ -576,13 +618,65 @@ jobs:
           )
           assert old_rt in fts_core, "focaltech_core.c fts_read_touchdata anchor not found"
           fts_core = fts_core.replace(old_rt, new_rt, 1)
-          # Silence 60Hz gesture log spam during screen-off
+          # Silence 60Hz gesture log spam during screen-off & wake PM immediately in fts_irq_handler
           old_glog = 'FTS_INFO("succuss to get gesture data in irq handler");'
           new_glog = 'FTS_DEBUG("succuss to get gesture data in irq handler");'
           assert old_glog in fts_core, "focaltech_core.c gesture log anchor not found"
           fts_core = fts_core.replace(old_glog, new_glog, 1)
+          old_irqh = "static irqreturn_t fts_irq_handler(int irq, void *data)\n{\n    tpd_flag = 1;\n    wake_up_interruptible(&waiter);\n    return IRQ_HANDLED;\n}"
+          new_irqh = (
+              "static irqreturn_t fts_irq_handler(int irq, void *data)\n"
+              "{\n"
+              "    struct fts_ts_data *ts_data = (struct fts_ts_data *)data;\n"
+              "    if (ts_data && ts_data->suspended && ts_data->gesture_support)\n"
+              "        pm_wakeup_event(ts_data->dev, 2000);\n"
+              "    tpd_flag = 1;\n"
+              "    wake_up_interruptible(&waiter);\n"
+              "    return IRQ_HANDLED;\n"
+              "}"
+          )
+          assert old_irqh in fts_core, "focaltech_core.c fts_irq_handler anchor not found"
+          fts_core = fts_core.replace(old_irqh, new_irqh, 1)
+          old_irqf = "    ts_data->pdata->irq_gpio_flags = IRQF_TRIGGER_FALLING;"
+          new_irqf = "    ts_data->pdata->irq_gpio_flags = IRQF_TRIGGER_FALLING | IRQF_NO_SUSPEND;"
+          assert old_irqf in fts_core, "focaltech_core.c irq_gpio_flags anchor not found"
+          fts_core = fts_core.replace(old_irqf, new_irqf, 1)
           fts_core_path.write_text(fts_core)
-          print("[OK] Wired Focaltech_Touch_FT8057 (X669C FW, DT2W SPI wakeup retry, silent gesture IRQ)")
+
+          # Keep SPI2 (11012000.spi = FT8057 touch bus) awake during suspend when DT2W is enabled
+          # so spi_sync NEVER returns -108 (-ESHUTDOWN) on double-tap wake!
+          spi_path = Path("kernel/drivers/spi/spi-mt65xx.c")
+          spi_src = spi_path.read_text()
+          old_spis = "static int mtk_spi_suspend(struct device *dev)\n{\n\tint ret;\n\tstruct spi_master *master = dev_get_drvdata(dev);\n\tstruct mtk_spi *mdata = spi_master_get_devdata(master);"
+          new_spis = (
+              "extern int x669c_fts_gesture_enabled;\n"
+              "static bool x669c_spi2_kept_awake;\n\n"
+              "static int mtk_spi_suspend(struct device *dev)\n{\n"
+              "\tint ret;\n"
+              "\tstruct spi_master *master = dev_get_drvdata(dev);\n"
+              "\tstruct mtk_spi *mdata = spi_master_get_devdata(master);\n\n"
+              "\tif (master && master->bus_num == 2 && x669c_fts_gesture_enabled) {\n"
+              "\t\tx669c_spi2_kept_awake = true;\n"
+              "\t\treturn 0;\n"
+              "\t}"
+          )
+          assert old_spis in spi_src, "spi-mt65xx.c mtk_spi_suspend anchor not found"
+          spi_src = spi_src.replace(old_spis, new_spis, 1)
+          old_spir = "static int mtk_spi_resume(struct device *dev)\n{\n\tint ret;\n\tstruct spi_master *master = dev_get_drvdata(dev);\n\tstruct mtk_spi *mdata = spi_master_get_devdata(master);"
+          new_spir = (
+              "static int mtk_spi_resume(struct device *dev)\n{\n"
+              "\tint ret;\n"
+              "\tstruct spi_master *master = dev_get_drvdata(dev);\n"
+              "\tstruct mtk_spi *mdata = spi_master_get_devdata(master);\n\n"
+              "\tif (master && master->bus_num == 2 && x669c_spi2_kept_awake) {\n"
+              "\t\tx669c_spi2_kept_awake = false;\n"
+              "\t\treturn 0;\n"
+              "\t}"
+          )
+          assert old_spir in spi_src, "spi-mt65xx.c mtk_spi_resume anchor not found"
+          spi_src = spi_src.replace(old_spir, new_spir, 1)
+          spi_path.write_text(spi_src)
+          print("[OK] Wired Focaltech_Touch_FT8057 + SPI2 DT2W anti-ESHUTDOWN keep-awake")
 
           # 3i. Fix broken TCL #if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING) in include/linux/leds.h
           #     (TCL omitted the #else branch, leaving enum led_brightness undefined when disabled!)
@@ -881,14 +975,18 @@ jobs:
           icfg = icfg.replace(old_icfg, new_icfg, 1)
           icfg_path.write_text(icfg)
 
-          # (4c) Fix Rear 50MP S5KJN1 (removes TCL-only lensID==0x01 rejection, sets X669C stock I2C 0x20 & RAW_R)
-          #      -> Rear Camera #0 probes cleanly -> ALSO unlocks Android Quick Settings Flashlight tile!
+          # (4c) Fix Rear 50MP S5KJN1 (removes TCL-only lensID==0x01 rejection, sets X669C stock I2C 0x20, 400kHz & RAW_4CELL_Gb=0x16)
+          #      -> Rear Camera #0 probes with true natural colors (zero pink tint!) -> ALSO unlocks Quick Settings Torch!
           jn1_path = Path("kernel/drivers/misc/mediatek/imgsensor/src/common/v1/tsppsnp1082_s5kjn1_mipi_raw/s5kjn1mipiraw_Sensor.c")
           jn1 = jn1_path.read_text()
           old_jn1_fmt = ".sensor_output_dataformat = SENSOR_OUTPUT_FORMAT_RAW_Gb,"
-          new_jn1_fmt = ".sensor_output_dataformat = SENSOR_OUTPUT_FORMAT_RAW_R,"
+          new_jn1_fmt = ".sensor_output_dataformat = SENSOR_OUTPUT_FORMAT_RAW_4CELL_Gb,"
           assert old_jn1_fmt in jn1, "s5kjn1 sensor_output_dataformat anchor not found"
           jn1 = jn1.replace(old_jn1_fmt, new_jn1_fmt, 1)
+          old_jn1_spd = ".i2c_speed = 1000,"
+          new_jn1_spd = ".i2c_speed = 400,"
+          assert old_jn1_spd in jn1, "s5kjn1 i2c_speed anchor not found"
+          jn1 = jn1.replace(old_jn1_spd, new_jn1_spd, 1)
           old_jn1_i2c = ".i2c_addr_table = {0x7a,0x20,0x5a,0xff},"
           new_jn1_i2c = ".i2c_addr_table = {0x20,0x5a,0x7a,0xff},"
           assert old_jn1_i2c in jn1, "s5kjn1 i2c_addr_table anchor not found"
@@ -902,6 +1000,19 @@ jobs:
           assert old_jn1_otp in jn1, "s5kjn1 check_tsp_s5kjn1_otp anchor not found"
           jn1 = jn1.replace(old_jn1_otp, new_jn1_otp, 1)
           jn1_path.write_text(jn1)
+
+          # (4c-af) Register X669C "AW8601AF" AF VCM motor alias in main_lens.c (alongside built-in DW9800WAF/GT9764AF)
+          mlens_path = Path("kernel/drivers/misc/mediatek/lens/mtk/main/main_lens.c")
+          mlens = mlens_path.read_text()
+          old_ml = "\t{1, AFDRV_AW86014AF, AW86014AF_SetI2Cclient, AW86014AF_Ioctl,\n\t AW86014AF_Release, AW86014AF_GetFileName, NULL},"
+          new_ml = (
+              old_ml + "\n"
+              "\t{1, \"AW8601AF\", AW86014AF_SetI2Cclient, AW86014AF_Ioctl,\n"
+              "\t AW86014AF_Release, AW86014AF_GetFileName, NULL},"
+          )
+          assert old_ml in mlens, "main_lens.c AW86014AF anchor not found"
+          mlens = mlens.replace(old_ml, new_ml, 1)
+          mlens_path.write_text(mlens)
 
           # (4d) Fix Front 8MP HI556 solid-blue preview bug!
           #      TCL ewypc5319 HI556_OTP called apply_hi556_otp() unconditionally when RGr=BGb=0 ->
