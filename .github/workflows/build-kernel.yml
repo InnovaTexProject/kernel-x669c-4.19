@@ -515,19 +515,27 @@ jobs:
                   "\tsize_t n = min(count, sizeof(kbuf) - 1);\n"
                   "\tstatic const struct { const char *tok; u32 bit; } map[] = {\n"
                   "\t\t{ \"cc\", BIT(0) }, { \"bb\", BIT(1) }, { \"aa\", BIT(2) },\n"
-                  "\t\t{ \"ba\", BIT(3) }, { \"ab\", BIT(4) }, { \"oo\", BIT(5) },\n"
-                  "\t\t{ \"ww\", BIT(6) }, { \"mm\", BIT(7) }, { \"ee\", BIT(8) },\n"
-                  "\t\t{ \"ss\", BIT(9) }, { \"vv\", BIT(10) }, { \"zz\", BIT(11) },\n"
-                  "\t\t{ \"ii\", BIT(12) },\n"
+                  "\t\t{ \"ba\", BIT(3) }, { \"ab\", BIT(4) },\n"
+                  "\t\t{ \"oo\", BIT(5) }, { \"o0\", BIT(5) },\n"
+                  "\t\t{ \"ww\", BIT(6) }, { \"w0\", BIT(6) },\n"
+                  "\t\t{ \"mm\", BIT(7) }, { \"m0\", BIT(7) },\n"
+                  "\t\t{ \"ee\", BIT(8) }, { \"e0\", BIT(8) },\n"
+                  "\t\t{ \"ss\", BIT(9) }, { \"s0\", BIT(9) },\n"
+                  "\t\t{ \"vv\", BIT(10) }, { \"v0\", BIT(10) },\n"
+                  "\t\t{ \"zz\", BIT(11) }, { \"z0\", BIT(11) },\n"
+                  "\t\t{ \"ii\", BIT(12) }, { \"c0\", BIT(12) },\n"
                   "\t};\n"
                   "\tint i;\n"
                   "\tif (copy_from_user(kbuf, buf, n))\n"
                   "\t\treturn -EFAULT;\n"
                   "\tkbuf[n] = '\\0';\n"
                   "\tpr_info(\"[FTS_TS] x669c gesture proc write: '%s'\\n\", kbuf);\n"
+                  "\tif (strstr(kbuf, \"al2\"))\n"
+                  "\t\tx669c_gest_mask &= BIT(0); /* Keep DT2W intact when MicroIntelligence resets all letters first */\n"
+                  "\tif (strstr(kbuf, \"al1\"))\n"
+                  "\t\tx669c_gest_mask |= 0x1ffe;\n"
                   "\tfor (i = 0; i < ARRAY_SIZE(map); i++) {\n"
                   "\t\tchar on_tok[4], off_tok[4];\n"
-                  "\t\tscnp_en:\n"
                   "\t\tsnprintf(on_tok, sizeof(on_tok), \"%s1\", map[i].tok);\n"
                   "\t\tsnprintf(off_tok, sizeof(off_tok), \"%s2\", map[i].tok);\n"
                   "\t\tif (strstr(kbuf, on_tok))\n"
@@ -582,7 +590,6 @@ jobs:
                   "\t.compat_ioctl = x669c_gest_ioctl,\n"
                   "};\n"
               )
-              # Drop unused label before snprintf
               proc_code = proc_code.replace("\t\tscnp_en:\n", "")
               g_anchor = "int fts_gesture_init(struct fts_ts_data *ts_data)"
               assert g_anchor in fts_g, "fts_gesture_init anchor not found"
@@ -740,46 +747,10 @@ jobs:
           )
           assert old_irqh in fts_core, "focaltech_core.c fts_irq_handler anchor not found"
           fts_core = fts_core.replace(old_irqh, new_irqh, 1)
-          old_irqf = "    ts_data->pdata->irq_gpio_flags = IRQF_TRIGGER_FALLING;"
-          new_irqf = "    ts_data->pdata->irq_gpio_flags = IRQF_TRIGGER_FALLING | IRQF_NO_SUSPEND;"
-          assert old_irqf in fts_core, "focaltech_core.c irq_gpio_flags anchor not found"
-          fts_core = fts_core.replace(old_irqf, new_irqf, 1)
+          # Keep normal IRQF_TRIGGER_FALLING (without IRQF_NO_SUSPEND) so enable_irq_wake() wakes AP cleanly
+          # before resume_device_irqs(), preventing touch_event_handler spi_sync() deadlock while spi2 IRQ is masked.
           fts_core_path.write_text(fts_core)
-
-          # Keep SPI2 (11012000.spi = FT8057 touch bus) awake during suspend when DT2W is enabled
-          # so spi_sync NEVER returns -108 (-ESHUTDOWN) on double-tap wake!
-          spi_path = Path("kernel/drivers/spi/spi-mt65xx.c")
-          spi_src = spi_path.read_text()
-          old_spis = "static int mtk_spi_suspend(struct device *dev)\n{\n\tint ret;\n\tstruct spi_master *master = dev_get_drvdata(dev);\n\tstruct mtk_spi *mdata = spi_master_get_devdata(master);"
-          new_spis = (
-              "extern int x669c_fts_gesture_enabled;\n"
-              "static bool x669c_spi2_kept_awake;\n\n"
-              "static int mtk_spi_suspend(struct device *dev)\n{\n"
-              "\tint ret;\n"
-              "\tstruct spi_master *master = dev_get_drvdata(dev);\n"
-              "\tstruct mtk_spi *mdata = spi_master_get_devdata(master);\n\n"
-              "\tif (master && master->bus_num == 2 && x669c_fts_gesture_enabled) {\n"
-              "\t\tx669c_spi2_kept_awake = true;\n"
-              "\t\treturn 0;\n"
-              "\t}"
-          )
-          assert old_spis in spi_src, "spi-mt65xx.c mtk_spi_suspend anchor not found"
-          spi_src = spi_src.replace(old_spis, new_spis, 1)
-          old_spir = "static int mtk_spi_resume(struct device *dev)\n{\n\tint ret;\n\tstruct spi_master *master = dev_get_drvdata(dev);\n\tstruct mtk_spi *mdata = spi_master_get_devdata(master);"
-          new_spir = (
-              "static int mtk_spi_resume(struct device *dev)\n{\n"
-              "\tint ret;\n"
-              "\tstruct spi_master *master = dev_get_drvdata(dev);\n"
-              "\tstruct mtk_spi *mdata = spi_master_get_devdata(master);\n\n"
-              "\tif (master && master->bus_num == 2 && x669c_spi2_kept_awake) {\n"
-              "\t\tx669c_spi2_kept_awake = false;\n"
-              "\t\treturn 0;\n"
-              "\t}"
-          )
-          assert old_spir in spi_src, "spi-mt65xx.c mtk_spi_resume anchor not found"
-          spi_src = spi_src.replace(old_spir, new_spir, 1)
-          spi_path.write_text(spi_src)
-          print("[OK] Wired Focaltech_Touch_FT8057 + SPI2 DT2W anti-ESHUTDOWN keep-awake")
+          print("[OK] Enabled Focaltech_Touch_FT8057 + clean SPI PM wake sync")
 
           # 3i. Fix broken TCL #if defined(CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING) in include/linux/leds.h
           #     (TCL omitted the #else branch, leaving enum led_brightness undefined when disabled!)
