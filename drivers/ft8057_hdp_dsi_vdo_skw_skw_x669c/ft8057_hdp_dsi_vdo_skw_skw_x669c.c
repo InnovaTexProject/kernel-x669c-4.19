@@ -384,6 +384,15 @@ static struct LCM_setting_table lcm_init_setting[] = {
 	{REGFLAG_END_OF_TABLE, 0x00, {}}
 };
 
+/* Display OFF + Sleep IN only: keeps the TDDI touch block alive for gesture */
+static struct LCM_setting_table lcm_suspend_gesture_setting[] = {
+	{0x28, 0, {}},
+	{REGFLAG_DELAY, 20, {}},
+	{0x10, 0, {}},
+	{REGFLAG_DELAY, 120, {}},
+	{REGFLAG_END_OF_TABLE, 0x00, {}}
+};
+
 static struct LCM_setting_table lcm_suspend_setting[] = {
 	{0x28, 0, {}},
 	{REGFLAG_DELAY, 20, {}},
@@ -550,8 +559,13 @@ static void lcm_init(void)
 
 static void lcm_suspend(void)
 {
-	push_table(lcm_suspend_setting,
-		   ARRAY_SIZE(lcm_suspend_setting), 1);
+	/* 0xf7 = Deep Standby (DSTB): would kill FT8057 touch -> no DT2W */
+	if (x669c_fts_gesture_enabled)
+		push_table(lcm_suspend_gesture_setting,
+			   ARRAY_SIZE(lcm_suspend_gesture_setting), 1);
+	else
+		push_table(lcm_suspend_setting,
+			   ARRAY_SIZE(lcm_suspend_setting), 1);
 }
 
 static void lcm_resume(void)
