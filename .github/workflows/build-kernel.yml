@@ -2729,20 +2729,32 @@ jobs:
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
           rm -rf ak3/.git ak3/.github ak3/README.md
           cp kernel/out/arch/arm64/boot/Image.gz ak3/Image.gz
+          # Replace bundled 32-bit AK3 tools with arm64 builds (vendored from device Magisk) so repack exec works in arm64 OrangeFox
+          cp assets/magiskboot-arm64 ak3/tools/magiskboot
+          cp assets/busybox-arm64 ak3/tools/busybox
+          chmod +x ak3/tools/magiskboot ak3/tools/busybox
           mkdir -p dist
           cp kernel/out/arch/arm64/boot/Image.gz dist/Image.gz
           cp kernel/out/arch/arm64/boot/Image dist/Image
           cp kernel/out/.config dist/x669c-4.19.325.config
 
-          # Build prebuilt boot.img (exact 32 MiB fit) — zip payload + standalone img asset.
-          # No magiskboot repack happens in recovery anymore (see anykernel.sh below).
+          # Build standalone boot.img asset (exact 32 MiB fit) — zip uses normal AK3 repack below.
           python3 tools/pack_bootimg.py \
             --kernel dist/Image.gz \
             --ramdisk assets/ramdisk.cpio.gz \
             --dtb assets/x669c.dtb \
             --out "dist/boot_a_X669C_4.19.325_b${{ github.run_number }}.img" \
             --pad-to 33554432
-          cp "dist/boot_a_X669C_4.19.325_b${{ github.run_number }}.img" ak3/boot.img
+          # Keep original compressed ramdisk (-n) during AnyKernel3 unpack/repack so 32 MiB boot_a never overflows
+          python3 - <<'PY'
+          from pathlib import Path
+          ak_core = Path("ak3/tools/ak3-core.sh")
+          txt = ak_core.read_text()
+          old = "magiskboot unpack -h $BOOTIMG"
+          new = "magiskboot unpack -n -h $BOOTIMG"
+          assert old in txt, "ak3-core.sh magiskboot unpack anchor not found"
+          ak_core.write_text(txt.replace(old, new, 1))
+          PY
 
           cat << 'SH' > ak3/anykernel.sh
           # AnyKernel3 Ramdisk Mod Script — InnovaTex X669C 4.19.325 LTS + KernelSU-Next
@@ -2758,27 +2770,16 @@ jobs:
 
           block=boot;
           is_slot_device=1;
+          ramdisk_compression=none;
+          patch_vbmeta_flag=auto;
 
-          # Flash the prebuilt boot.img directly. No magiskboot repack in recovery:
-          # bundled 32-bit magiskboot/busybox can fail to exec in arm64-only OrangeFox,
-          # and a plain repack without -n overflows the 32 MiB boot_a partition.
-          SLOT=$(getprop ro.boot.slot_suffix 2>/dev/null);
-          [ "$SLOT" ] || SLOT=$(grep -o 'androidboot.slot_suffix=[^ ]*' /proc/cmdline | cut -d\  -f1 | cut -d= -f2);
-          [ "$SLOT" == "normal" ] && SLOT=;
-          TBLOCK=/dev/block/bootdevice/by-name/boot$SLOT;
-          [ -b "$TBLOCK" ] || TBLOCK=/dev/block/by-name/boot$SLOT;
-          [ -b "$TBLOCK" ] || abort "boot partition not found. Aborting...";
-          imgsz=$(wc -c < $AKHOME/boot.img);
-          blksz=$(blockdev --getsize64 $TBLOCK 2>/dev/null);
-          if [ "$blksz" ] && [ "$imgsz" -gt "$blksz" ]; then abort "boot.img larger than target partition. Aborting..."; fi;
-          ui_print "Flashing prebuilt boot.img ($imgsz bytes) to $TBLOCK ...";
-          blockdev --setrw $TBLOCK 2>/dev/null;
-          cat $AKHOME/boot.img > $TBLOCK;
-          [ $? != 0 ] && abort "Flashing image failed. Aborting...";
-          ui_print "Done. Reboot to Android.";
+          . tools/ak3-core.sh;
+
+          split_boot;
+          NO_MAGISK_CHECK=1 flash_boot;
           SH
 
-          (cd ak3 && zip -r9 ../dist/AnyKernel3-X669C-4.19.325-KSUN.zip .)
+          (cd ak3 && zip -r9 "../dist/AnyKernel3-X669C-4.19.325-KSUN-b${{ github.run_number }}.zip" .)
           ls -lh dist/
 
       - name: Upload Build Artifacts
@@ -2797,11 +2798,11 @@ jobs:
             - **Fixed Build #4 `0.240s` CMDQ panic** (`cmdq_helper_mbox_register` gce_mbox_svp check + bounds guard)
             - **Trustonic TEE 500 (`gud/500`)** matching X669C stock Android 12 FBE/Gatekeeper/Keymaster
             - **KernelSU-Next** (`legacy`, ARM64 syscall-table hook) + **Full Kali NetHunter Suite**
-            - **Dual release**: AnyKernel3 zip (prebuilt boot.img dd-flashed in recovery, no magiskboot repack) + standalone `boot_a_*.img` (fastboot flash boot_a / dd)
+            - **Dual release**: AnyKernel3 zip (normal AK3 repack with arm64 magiskboot/busybox, device ramdisk preserved) + standalone `boot_a_*.img` (fastboot flash boot_a / dd)
             - **Gen4m inetaddr panic guard**: foreign `wlan*`/`p2p*` devs (USB rt2800usb) ignored by `netdev_event` pointer-compare against `wlanGetGlueInfo()`
             - **X669C Display (`ft8057_hdp_dsi_vdo_skw_skw_x669c`)**, **FT8057 SPI Touch**, **AW32257/HL7005 Charger**, **KALLSYMS + PSTORE**
           files: |
-            dist/AnyKernel3-X669C-4.19.325-KSUN.zip
+            dist/AnyKernel3-X669C-4.19.325-KSUN-b${{ github.run_number }}.zip
             dist/boot_a_X669C_4.19.325_b${{ github.run_number }}.img
             dist/Image.gz
             dist/x669c-4.19.325.config
