@@ -2616,7 +2616,7 @@ jobs:
           )
           new = old + (
               "\n"
-              "\t/* InnovaTex panic guard (2026-12-09): netdev_priv() of a foreign wlan*/p2p*\n"
+              "\t/* InnovaTex panic guard (2026-12-09): netdev_priv() of a foreign wlan* or p2p*\n"
               "\t * iface (e.g. USB rt2800usb wlan1) does NOT contain a GLUE_INFO pointer.\n"
               "\t * The blind cast above makes prGlueInfo a wild pointer dereferenced at\n"
               "\t * fgIsInSuspendMode below (stock-kernel LIST_POISON1 panic, 2026-12-06).\n"
