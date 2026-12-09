@@ -2631,6 +2631,36 @@ jobs:
           print("[OK] Patched gen4m netdev_event foreign-dev panic guard")
           PY
 
+      - name: Patch bq24158 pinctrl deinit NULL guard (warm-reboot panic)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path("kernel/drivers/power/supply/bq24158_v1.c")
+          t = p.read_text()
+          old = (
+              "static void bq24158_pinctrl_deinit(struct bq24158_device *bq)\n"
+              "{\n"
+              "\tdevm_pinctrl_put(bq->pinctrl.pinctrl);\n"
+              "}\n"
+          )
+          new = (
+              "static void bq24158_pinctrl_deinit(struct bq24158_device *bq)\n"
+              "{\n"
+              "\t/* InnovaTex panic guard (2026-12-09): pinctrl is optional on X669C (probe\n"
+              "\t * continues with NULL when DT has no bq24158 pinctrl states). Passing NULL\n"
+              "\t * to devm_pinctrl_put oopses at +0x14 in the shutdown path (warm reboot hang\n"
+              "\t * before LK, black screen, no fastboot enumeration). Mirror the NULL guard\n"
+              "\t * already used by bq24158_set_pinctrl_state(). */\n"
+              "\tif (bq->pinctrl.pinctrl)\n"
+              "\t\tdevm_pinctrl_put(bq->pinctrl.pinctrl);\n"
+              "}\n"
+          )
+          assert t.count(old) == 1, f"bq24158 deinit anchor count={t.count(old)}"
+          p.write_text(t.replace(old, new, 1))
+          print("[OK] Patched bq24158_pinctrl_deinit NULL guard")
+          PY
+
       - name: Configure kernel (boratf_defconfig + x669c.fragment)
         run: |
           cd kernel
