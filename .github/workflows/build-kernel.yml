@@ -2798,16 +2798,31 @@ jobs:
           supported.versions=11-14
           '; }
 
-          block=boot;
-          is_slot_device=1;
-          ramdisk_compression=none;
-          patch_vbmeta_flag=auto;
+          # AK3 variable names are UPPERCASE since AK_BASE_VERSION=20261027 (osm0sis master).
+          # The old lowercase block=/is_slot_device=/ramdisk_compression=/patch_vbmeta_flag=
+          # names are silently ignored by the new core: BLOCK stays empty and the installer
+          # aborts with "Unable to determine  partition. Aborting..." (note the double space)
+          # which OrangeFox reports as ERROR: 1 before any unpack/repack happens.
+          BLOCK=boot;
+          IS_SLOT_DEVICE=1;
+          RAMDISK_COMPRESSION=none;
+          PATCH_VBMETA_FLAG=auto;
 
           . tools/ak3-core.sh;
 
           split_boot;
           NO_MAGISK_CHECK=1 flash_boot;
           SH
+
+          # CI gate: fail loudly if the cloned AK3 core ever renames these variables again,
+          # instead of shipping a zip that aborts at install time.
+          for v in BLOCK IS_SLOT_DEVICE RAMDISK_COMPRESSION PATCH_VBMETA_FLAG; do
+            grep -q "^${v}=" ak3/anykernel.sh || { echo "anykernel.sh missing ${v}="; exit 1; }
+            grep -q "\$${v}" ak3/tools/ak3-core.sh || { echo "ak3-core.sh does not use \$${v} (upstream renamed vars?)"; exit 1; }
+          done
+          grep -q "^AK_BASE_VERSION=" ak3/META-INF/com/google/android/updater-script \
+            && grep "^AK_BASE_VERSION=" ak3/META-INF/com/google/android/updater-script | head -1
+          echo "[OK] anykernel.sh variable names match cloned ak3-core.sh"
 
           (cd ak3 && zip -r9 "../dist/AnyKernel3-X669C-4.19.325-KSUN-b${{ github.run_number }}.zip" .)
           ls -lh dist/
