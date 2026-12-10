@@ -2768,12 +2768,13 @@ jobs:
           cp kernel/out/arch/arm64/boot/Image dist/Image
           cp kernel/out/.config dist/x669c-4.19.325.config
 
-          # Build standalone boot.img asset (exact 32 MiB fit) — zip uses normal AK3 repack below.
+          # Build standalone boot.img asset (exact 32 MiB fit) — slot-neutral name:
+          # flash to boot_a OR boot_b, whichever slot is active.
           python3 tools/pack_bootimg.py \
             --kernel dist/Image.gz \
             --ramdisk assets/ramdisk.cpio.gz \
             --dtb assets/x669c.dtb \
-            --out "dist/boot_a_X669C_4.19.325_b${{ github.run_number }}.img" \
+            --out "dist/boot_X669C_4.19.325_b${{ github.run_number }}.img" \
             --pad-to 33554432
           # Keep original compressed ramdisk (-n) during AnyKernel3 unpack/repack so 32 MiB boot_a never overflows
           python3 - <<'PY'
@@ -2790,7 +2791,8 @@ jobs:
           # AnyKernel3 Ramdisk Mod Script — InnovaTex X669C 4.19.325 LTS + KernelSU-Next
           properties() { '
           kernel.string=InnovaTexProject X669C Linux 4.19.325 LTS + Trustonic 500 + KernelSU-Next
-          do.devicecheck=0
+          do.devicecheck=1
+          device.name1=X669C
           do.modules=0
           do.systemless=1
           do.cleanup=1
@@ -2809,6 +2811,20 @@ jobs:
           PATCH_VBMETA_FLAG=auto;
 
           . tools/ak3-core.sh;
+
+          # Public zip (shared on Telegram): setup_ak already resolved the ACTIVE slot
+          # into $SLOT and rewrote $BLOCK to the real partition node. Report both and
+          # refuse to write when the resolved target does not match the active slot,
+          # so a slot _b device can never silently get boot_a flashed.
+          ui_print "Detected active boot slot: ${SLOT:-none}";
+          ui_print "Target boot partition: ${BLOCK}";
+          if [ "$SLOT" ] && [ "${BLOCK##*/}" != "boot$SLOT" ]; then
+            abort "Slot mismatch: active slot ${SLOT} but target ${BLOCK}. Aborting...";
+          fi;
+          case "${BLOCK##*/}" in
+            boot|boot_a|boot_b) : ;;
+            *) abort "Unexpected boot partition '${BLOCK##*/}'. Aborting...";;
+          esac;
 
           split_boot;
           NO_MAGISK_CHECK=1 flash_boot;
@@ -2843,11 +2859,13 @@ jobs:
             - **Fixed Build #4 `0.240s` CMDQ panic** (`cmdq_helper_mbox_register` gce_mbox_svp check + bounds guard)
             - **Trustonic TEE 500 (`gud/500`)** matching X669C stock Android 12 FBE/Gatekeeper/Keymaster
             - **KernelSU-Next** (`legacy`, ARM64 syscall-table hook) + **Full Kali NetHunter Suite**
-            - **Dual release**: AnyKernel3 zip (normal AK3 repack with arm64 magiskboot/busybox, device ramdisk preserved) + standalone `boot_a_*.img` (fastboot flash boot_a / dd)
+            - **Dual release**: AnyKernel3 zip (normal AK3 repack with arm64 magiskboot/busybox, device ramdisk preserved) + standalone slot-neutral `boot_*.img` (fastboot flash to boot_a **or** boot_b, whichever slot is active)
+            - **Active-slot detection (A/B)**: reads `ro.boot.slot_suffix` / `ro.boot.slot` / `androidboot.slot_suffix`, flashes the resolved `boot_a` or `boot_b`, prints the detected slot in the installer log, and aborts on a slot/target mismatch instead of guessing
+            - **Device check enabled** (`do.devicecheck=1`, name `X669C`) so the zip refuses to flash on non-X669C hardware when shared publicly
             - **Gen4m inetaddr panic guard**: foreign `wlan*`/`p2p*` devs (USB rt2800usb) ignored by `netdev_event` pointer-compare against `wlanGetGlueInfo()`
             - **X669C Display (`ft8057_hdp_dsi_vdo_skw_skw_x669c`)**, **FT8057 SPI Touch**, **AW32257/HL7005 Charger**, **KALLSYMS + PSTORE**
           files: |
             dist/AnyKernel3-X669C-4.19.325-KSUN-b${{ github.run_number }}.zip
-            dist/boot_a_X669C_4.19.325_b${{ github.run_number }}.img
+            dist/boot_X669C_4.19.325_b${{ github.run_number }}.img
             dist/Image.gz
             dist/x669c-4.19.325.config
