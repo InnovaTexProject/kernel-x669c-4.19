@@ -2693,6 +2693,28 @@ jobs:
               print(f"[OK] Patched DT2W double-tap to KEY_POWER: {path}")
           PY
 
+      - name: Default-enable FT8057 gesture support in focaltech_config.h
+        run: |
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          # FTS_GESTURE_EN defaults gesture_support to 0 at probe. Stock XOS
+          # re-enables it from its touchfeature init service, but AOSP/GSI has
+          # no such writer, leaving gesture processing off entirely. Default
+          # it to 1 in both Focaltech drivers so DT2W works on any ROM.
+          for path in [
+              "kernel/drivers/input/touchscreen/encore_ft8057_hdplus1612_spi_touch/focaltech_config.h",
+              "kernel/drivers/input/touchscreen/FT3518/focaltech_config.h",
+          ]:
+              p = Path(path)
+              t = p.read_text()
+              new, n = re.subn(r"(#define\s+FTS_GESTURE_EN\s+)0\b", r"\g<1>1", t, count=1)
+              assert n == 1, f"{path} FTS_GESTURE_EN anchor replacements={n}"
+              p.write_text(new)
+              print(f"[OK] FTS_GESTURE_EN default on: {path}")
+          PY
+
       - name: Configure kernel (boratf_defconfig + x669c.fragment)
         run: |
           cd kernel
