@@ -2662,6 +2662,37 @@ jobs:
           print("[OK] Patched bq24158_pinctrl_deinit NULL guard")
           PY
 
+      - name: Patch FT8057 gesture double-tap to KEY_POWER (DT2W on AOSP/GSI)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # Stock vendor mapping sends GESTURE_DOUBLECLICK as KEY_U, which only
+          # Transsion's framework translates into a wake. AOSP/GSI never listens
+          # for KEY_U while suspended, so double-tap-to-wake is dead there even
+          # though the touch controller reports the gesture fine. Map it to
+          # KEY_POWER instead; PowerManager treats that as a wake key on every
+          # Android version, and gestures are only processed while suspended.
+          targets = [
+              (
+                  "kernel/drivers/input/touchscreen/encore_ft8057_hdplus1612_spi_touch/focaltech_gesture.c",
+                  "    case GESTURE_DOUBLECLICK:\n        gesture = KEY_GESTURE_U;",
+              ),
+              (
+                  "kernel/drivers/input/touchscreen/FT3518/focaltech_gesture.c",
+                  "\tcase GESTURE_DOUBLECLICK:\n\t\tgesture = KEY_GESTURE_U;",
+              ),
+          ]
+          for path, old in targets:
+              p = Path(path)
+              t = p.read_text()
+              indent = old[:len(old) - len(old.lstrip())]
+              new = old.replace("KEY_GESTURE_U", "KEY_POWER /* InnovaTex DT2W */")
+              assert t.count(old) == 1, f"{path} DT2W anchor count={t.count(old)}"
+              p.write_text(t.replace(old, new, 1))
+              print(f"[OK] Patched DT2W double-tap to KEY_POWER: {path}")
+          PY
+
       - name: Configure kernel (boratf_defconfig + x669c.fragment)
         run: |
           cd kernel
