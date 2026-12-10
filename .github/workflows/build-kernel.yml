@@ -2856,15 +2856,22 @@ jobs:
           tag_name: v4.19.325-b${{ github.run_number }}
           name: X669C Linux 4.19.325 LTS + Trustonic 500 + KernelSU-Next (Build #${{ github.run_number }})
           body: |
-            Experimental custom Linux **4.19.325 LTS (CIP SLTS v4.19-st20)** kernel for **Infinix HOT 30i (`X669C`, MT6765 Helio G37)**:
-            - **Fixed Build #4 `0.240s` CMDQ panic** (`cmdq_helper_mbox_register` gce_mbox_svp check + bounds guard)
-            - **Trustonic TEE 500 (`gud/500`)** matching X669C stock Android 12 FBE/Gatekeeper/Keymaster
-            - **KernelSU-Next** (`legacy`, ARM64 syscall-table hook) + **Full Kali NetHunter Suite**
-            - **Dual release**: AnyKernel3 zip (normal AK3 repack with arm64 magiskboot/busybox, device ramdisk preserved) + standalone slot-neutral `boot_*.img` (fastboot flash to boot_a **or** boot_b, whichever slot is active)
-            - **Active-slot detection (A/B)**: reads `ro.boot.slot_suffix` / `ro.boot.slot` / `androidboot.slot_suffix`, flashes the resolved `boot_a` or `boot_b`, prints the detected slot in the installer log, and aborts on a slot/target mismatch instead of guessing
-            - **Device check enabled** (`do.devicecheck=1`, name `X669C`) so the zip refuses to flash on non-X669C hardware when shared publicly
-            - **Gen4m inetaddr panic guard**: foreign `wlan*`/`p2p*` devs (USB rt2800usb) ignored by `netdev_event` pointer-compare against `wlanGetGlueInfo()`
-            - **X669C Display (`ft8057_hdp_dsi_vdo_skw_skw_x669c`)**, **FT8057 SPI Touch**, **AW32257/HL7005 Charger**, **KALLSYMS + PSTORE**
+            ### Bahasa Indonesia
+            Kernel custom Linux **4.19.325 LTS (CIP SLTS v4.19-st20)** untuk **Infinix HOT 30i (X669C, MT6765 Helio G37)**, dibangun dari donor `anoraktrend/android_kernel_tcl_boratf` branch `lineage-24.0` dengan semua patch InnovaTexProject X669C terpasang.
+            - **KernelSU-Next** (branch legacy, manual hook) + **NetHunter suite lengkap** + **Trustonic TEE 500** mengikuti kebutuhan stock Android 12 X669C (FBE, Gatekeeper, Keymaster).
+            - **PERBAIKAN PENTING sejak build b55: bug latch charger OTG.** Di build b53/b54, mencolokkan HP ke port USB host lain (misalnya TV box) bisa membuat deteksi charger berhenti bekerja sampai reboot: layar tetap menunjukkan "Charging" padahal baterai tidak mengisi, LED tetap menyala, dan charger asli yang dicolokkan berikutnya tidak terdeteksi. Penyebabnya: boost 5V OTG AW32257 ikut menyala saat HP berada di mode device, sehingga VBUS buatan HP sendiri membuat PMIC tidak pernah melihat pelepasan kabel. Mulai b55 boost OTG hanya aktif saat HP benar-benar menjadi host. Jika HP kamu terkena bug ini di build lama, **reboot sekali** akan memulihkannya, lalu perbarui ke build b55 atau lebih baru.
+            - **Isi rilis:** zip AnyKernel3 dengan device check X669C aktif (menolak dipasang di perangkat lain) dan deteksi slot A/B aktif (hanya mem-flash slot yang sedang aktif, lalu mencetak slot terdeteksi di log installer), boot image slot-neutral untuk fastboot ke `boot_a` atau `boot_b`, `Image.gz`, dan file config lengkap (`.config`) sesuai build ini.
+            - **Hardware yang didukung:** display FT8057 (`ft8057_hdp_dsi_vdo_skw_skw_x669c`), sentuh FT8057 SPI, charger AW32257/bq24158, USB-PD RT1711H, audio amplifier, fingerprint, WiFi internal, KALLSYMS + PSTORE untuk diagnosis crash.
+            - **Source lengkap siap build (sekali clone):** ada di branch `x669c-source` repo ini: `git clone -b x669c-source https://github.com/InnovaTexProject/kernel-x669c-4.19 x669c-kernel` lalu jalankan `./build_kernel.sh` di dalamnya. Tree di branch itu sudah termasuk semua patch X669C, KernelSU-Next, `arch/arm64/configs/x669c_defconfig`, dan petunjuk build di `X669C-README.md`. Branch tersebut digenerate ulang oleh CI pada setiap build sukses sebagai squash tunggal, jadi **jangan commit manual di branch itu**; semua perubahan lewat branch `main`.
+            - **Peringatan:** custom kernel selalu membawa risiko. Rilis ini **hanya untuk Infinix HOT 30i (X669C)**. Backup data dan boot image stock kamu sebelum memasang, pastikan baterai cukup, dan setelah flash pertama uji pengisian daya dengan charger asli.
+            ### English
+            Custom Linux **4.19.325 LTS (CIP SLTS v4.19-st20)** kernel for the **Infinix HOT 30i (X669C, MT6765 Helio G37)**, built from the `anoraktrend/android_kernel_tcl_boratf` donor on branch `lineage-24.0` with all InnovaTexProject X669C patches applied.
+            - **KernelSU-Next** (legacy branch, manual hook) + **full NetHunter suite** + **Trustonic TEE 500** matching the X669C stock Android 12 requirements (FBE, Gatekeeper, Keymaster).
+            - **IMPORTANT FIX since build b55: OTG charger latch bug.** On builds b53/b54, plugging the phone into another USB host port (for example a TV box) could stop charger detection until the next reboot: the battery indicator kept showing "Charging" while not actually charging, the LED stayed on, and a subsequently plugged genuine charger was never detected. Root cause: the AW32257 5V OTG boost also turned on while the phone was in device mode, so the phone's own generated VBUS made the PMIC never see the cable removal. Since b55 the OTG boost only activates when the phone is genuinely the host. If you hit this bug on an older build, **one reboot** will clear it, then update to build b55 or newer.
+            - **Release contents:** AnyKernel3 zip with the X669C device check enabled (refuses to install on other hardware) and active A/B slot detection (flashes only the currently active slot and prints the detected slot in the installer log), a slot-neutral boot image for fastboot to `boot_a` or `boot_b`, `Image.gz`, and the full build `.config`.
+            - **Supported hardware:** FT8057 display (`ft8057_hdp_dsi_vdo_skw_skw_x669c`), FT8057 SPI touchscreen, AW32257/bq24158 charger, RT1711H USB-PD, audio amplifier, fingerprint, internal WiFi, KALLSYMS + PSTORE for crash diagnosis.
+            - **Complete ready-to-build source (single clone):** available on the `x669c-source` branch of this repository: `git clone -b x669c-source https://github.com/InnovaTexProject/kernel-x669c-4.19 x669c-kernel` then run `./build_kernel.sh` inside it. That branch already contains every X669C patch, KernelSU-Next, `arch/arm64/configs/x669c_defconfig`, and build instructions in `X669C-README.md`. CI regenerates that branch on every successful build as a single squashed export, so **please do not commit manually on that branch**; all changes go through `main`.
+            - **Warning:** a custom kernel always carries risk. This release is **only for the Infinix HOT 30i (X669C)**. Back up your data and stock boot image before installing, make sure the battery is sufficiently charged, and test charging with a genuine charger after the first flash.
           files: |
             dist/AnyKernel3-X669C-4.19.325-KSUN-b${{ github.run_number }}.zip
             dist/boot_X669C_4.19.325_b${{ github.run_number }}.img
@@ -2887,21 +2894,51 @@ jobs:
           cd ..
           cat > kernel/X669C-README.md <<'EOF'
           # InnovaTex X669C kernel source (full tree, ready to build)
-          Device: Infinix HOT 30i (X669C, MT6765 Helio G37)
+          ## Bahasa Indonesia
+          Perangkat: Infinix HOT 30i (X669C, MT6765 Helio G37).
+          Basis: Linux 4.19.325 LTS (CIP SLTS v4.19-st20) di atas donor
+          `anoraktrend/android_kernel_tcl_boratf` branch `lineage-24.0`,
+          dengan semua patch InnovaTex X669C sudah terpasang di dalam tree
+          (sumber kebenaran patch: repo InnovaTexProject/kernel-x669c-4.19
+          branch `main`, file .github/workflows/build-kernel.yml).
+          KernelSU-Next (legacy, manual hook) terintegrasi di folder
+          KernelSU-Next/kernel dan aktif secara default.
+          Branch ini adalah satu commit squash yang digenerate ulang CI
+          pada setiap build sukses; jangan commit manual di branch ini.
+          Patch penting: sejak build b55, boost 5V OTG AW32257 hanya aktif
+          saat HP menjadi host. Di build b53/b54 boost ikut menyala pada
+          mode device, membuat deteksi charger berhenti sampai reboot
+          setelah HP dicolokkan ke port host USB lain seperti TV box.
+          ## Build
+          Dependensi apt: clang lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi bc bison flex libssl-dev libelf-dev cpio xz-utils zip
+          Lalu jalankan ./build_kernel.sh (memakai arch/arm64/configs/x669c_defconfig).
+          Hasil: out/arch/arm64/boot/Image.gz
+          Zip AnyKernel3 siap flash diterbitkan di GitHub Releases repo
+          InnovaTexProject/kernel-x669c-4.19, bukan di branch ini.
+          Peringatan: hanya untuk X669C. Backup boot stock sebelum flash.
+          ## English
+          Device: Infinix HOT 30i (X669C, MT6765 Helio G37).
           Base: Linux 4.19.325 LTS (CIP SLTS v4.19-st20) on donor
           `anoraktrend/android_kernel_tcl_boratf` branch `lineage-24.0`,
           with every InnovaTex X669C patch already applied in-tree
-          (source of truth: InnovaTexProject/kernel-x669c-4.19,
-          .github/workflows/build-kernel.yml on `main`).
-          KernelSU-Next (legacy, manual hook) is integrated in drivers/kernelsu.
+          (patch source of truth: InnovaTexProject/kernel-x669c-4.19,
+          branch `main`, .github/workflows/build-kernel.yml).
+          KernelSU-Next (legacy, manual hook) is integrated under
+          KernelSU-Next/kernel and enabled by default.
           This branch is a single squashed commit regenerated by CI on
           every successful build; do not commit on top of it.
+          Important patch: since build b55 the AW32257 5V OTG boost only
+          activates when the phone is the USB host. On b53/b54 it also
+          turned on in device mode, which stopped charger detection
+          until reboot after plugging into another USB host port such
+          as a TV box.
           ## Build
           apt deps: clang lld llvm gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi binutils-aarch64-linux-gnu binutils-arm-linux-gnueabi bc bison flex libssl-dev libelf-dev cpio xz-utils zip
           Then run ./build_kernel.sh (uses arch/arm64/configs/x669c_defconfig).
           Output: out/arch/arm64/boot/Image.gz
           Flashable AnyKernel3 zips are published in GitHub Releases of
           InnovaTexProject/kernel-x669c-4.19, not on this branch.
+          Warning: X669C only. Back up your stock boot image before flashing.
           EOF
           cat > kernel/build_kernel.sh <<'EOF'
           #!/usr/bin/env bash
