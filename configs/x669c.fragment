@@ -7,7 +7,9 @@ CONFIG_IKCONFIG_PROC=y
 
 # === Diagnostics & Crash Tracing (KALLSYMS + PSTORE RAMOOPS, slim for 32 MiB OFOX boot_a) ===
 CONFIG_KALLSYMS=y
-# CONFIG_KALLSYMS_ALL is not set
+# KALLSYMS_ALL=y is required by KPatch-Next (KPM) so kptools can resolve data symbols.
+# Test build b54: measure whether the resulting Image.gz still fits the 32 MiB boot_a.
+CONFIG_KALLSYMS_ALL=y
 # Boot-speed trim (2026-12-09): DEBUG_KERNEL/FUNCTION_TRACER/SCHED_DEBUG from boratf_defconfig
 # measurably slowed userspace boot (zygote preload + PMS scan); production kernel keeps
 # KALLSYMS + PSTORE for crash diagnosis without the tracer overhead.
