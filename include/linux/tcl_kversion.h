@@ -1,0 +1,8 @@
+#ifndef _TCL_KVERSION_H
+#define _TCL_KVERSION_H
+
+#define KERNEL_COMMIT_ID 250958ebf
+#define MSTAR2_COMMIT_ID 250958ebf
+#define TCL_KVERSION "KL:250958ebf TCL_KERNEL:250958ebf"
+
+#endif

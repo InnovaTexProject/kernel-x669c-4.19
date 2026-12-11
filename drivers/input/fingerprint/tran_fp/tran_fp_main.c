@@ -1,0 +1,1290 @@
+/**
+ * Copyright (C) 2015 Transsion Inc
+ * This file is used to implement the main or fundamental functions for fingerprint device driver
+ */
+
+#include <linux/init.h>
+#include <linux/string.h>
+#include <linux/uaccess.h>
+#include <linux/module.h>
+#include <linux/ioctl.h>
+#include <linux/fs.h>
+#include <linux/proc_fs.h>
+#include <linux/sysfs.h>
+#include <linux/device.h>
+#include <linux/platform_device.h>
+#include <linux/miscdevice.h>
+#include <linux/err.h>
+#include <linux/list.h>
+#include <linux/errno.h>
+#include <linux/mutex.h>
+#include <linux/slab.h>
+#include <linux/ctype.h>
+#include <linux/compat.h>
+#include <linux/mm.h>
+#include <linux/vmalloc.h>
+#include <linux/workqueue.h>
+#include <linux/delay.h>
+#include <linux/gpio.h>
+#include <linux/interrupt.h>
+#include <linux/seq_file.h>
+#include <linux/of_irq.h>
+#include <linux/kobject.h>
+#include <linux/debugfs.h>
+#include <linux/jiffies.h>
+#ifdef CONFIG_PM_SLEEP
+#include <linux/pm_wakeup.h>
+#else
+#include <linux/wakelock.h>
+#endif
+#include <linux/sched.h>
+#include <linux/poll.h>
+#include <linux/gpio.h>
+#include <linux/of_gpio.h>
+#include <linux/regulator/consumer.h>
+#include <linux/pinctrl/consumer.h>
+#include <linux/cdev.h>
+#include <linux/clk.h>
+#include <linux/cpumask.h>
+#include <linux/kernel_stat.h>
+#include <linux/bug.h>
+#include <linux/param.h>
+#include <linux/ioport.h>
+#include <linux/irqreturn.h>
+#include <linux/io.h>
+#include <linux/of_address.h>
+#include <linux/cpu.h>
+#include <linux/of_device.h>
+#include <linux/of_platform.h>
+
+#include "tran_fp_main.h"
+
+#include <linux/timex.h>
+#include <linux/timer.h>
+#include <linux/fb.h>
+#include "transsion_fp_cust.h"
+
+
+#define N_SPI_MINORS 32
+#define TRAN_FP_STATIC_MINOR 228
+#define PROC_VND_ID_LEN 32
+char android_version = 0;
+struct tran_fp_data	* g_tran_fp_datap;
+int g_tran_fp_req_irq_times = 0;
+
+
+extern struct attribute_group tran_fp_attribute_group;
+u8 g_fp_vendor_id;
+
+//extern void app_get_fingerprint_name(char *name);
+extern int tran_proc_init(struct tran_fp_data *tran_fp_datap);
+extern int tran_proc_deinit(struct tran_fp_data *tran_fp_dev);
+
+extern void tran_netlink_send(struct tran_fp_data *tran_fp_datap, const int cmd);
+extern char vendor_name[PROC_VND_ID_LEN];
+
+//extern void set_tee_worker_threads_on_big_core(bool big_core , int afinity_mask);
+//extern cpumask_t tee_set_affinity(void);
+static unsigned int bufsiz = 64; //(25 * 1024);
+
+
+static DECLARE_BITMAP(minors, N_SPI_MINORS);
+static LIST_HEAD(device_list);
+static DEFINE_MUTEX(device_list_lock);
+static DECLARE_WAIT_QUEUE_HEAD(tran_fp_poll_waitq);
+
+static struct kobject *fp_sys_kobj;
+module_param(bufsiz, uint, S_IRUGO);
+MODULE_PARM_DESC(bufsiz, "data bytes in biggest supported SPI message");
+
+static unsigned int tran_fp_detect_chip = 1;
+module_param(tran_fp_detect_chip, uint, 0644);
+MODULE_PARM_DESC(tran_fp_detect_chip,
+		 "read the sensor chip id over SPI during probe (0 = skip)");
+
+/*
+ * The stock X6871 module implements no REE transfer ioctl at all; the HAL
+ * moves fingerprint images through the TEE.  Commands 15/16 can write
+ * arbitrary sensor registers, so they are opt-in: with the default of 0 they
+ * return -EOPNOTSUPP instead of touching the sensor.
+ */
+static unsigned int tran_fp_allow_ree_transfer;
+module_param(tran_fp_allow_ree_transfer, uint, 0644);
+MODULE_PARM_DESC(tran_fp_allow_ree_transfer,
+		 "allow TRAN_IOC_TRANSFER_CMD/RAW to write sensor registers (0 = disabled)");
+
+extern u32 tran_fp_spi_speed;
+
+#define TRAN_FP_XFER_MAX	4096
+#define TRAN_FP_XFER_ADDR_LEN	2	/* 16 bit register address, big endian */
+
+/*
+ * TRAN_IOC_TRANSFER_CMD: SPI read/write of xfer.len payload bytes at the 16 bit
+ * register address xfer.addr.  The payload is bounced through kernel memory
+ * because the SPI controller may map it for DMA.
+ */
+static int tran_fp_ioctl_transfer(struct tran_fp_data *tran_fp_datap,
+				  void __user *arg)
+{
+	struct tran_ioc_transfer xfer;
+	u8 *kbuf;
+	u32 total;
+	int ret;
+
+	if (copy_from_user(&xfer, arg, sizeof(xfer)))
+		return -EFAULT;
+
+	if (!xfer.len || xfer.len > TRAN_FP_XFER_MAX || !xfer.buf)
+		return -EINVAL;
+
+	total = xfer.len + TRAN_FP_XFER_ADDR_LEN;
+	kbuf = kmalloc(total, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	kbuf[0] = (xfer.addr >> 8) & 0xff;
+	kbuf[1] = xfer.addr & 0xff;
+
+	if (xfer.cmd) {
+		/* write */
+		if (copy_from_user(kbuf + TRAN_FP_XFER_ADDR_LEN,
+				   (void __user *)xfer.buf, xfer.len)) {
+			ret = -EFAULT;
+			goto out;
+		}
+		ret = tran_fp_spi_transfer(tran_fp_datap, kbuf, NULL, total,
+					   NULL, NULL, 0, 0);
+	} else {
+		/* read */
+		memset(kbuf + TRAN_FP_XFER_ADDR_LEN, 0, xfer.len);
+		ret = tran_fp_spi_transfer(tran_fp_datap, kbuf, kbuf, total,
+					   NULL, NULL, 0, 0);
+		if (!ret && copy_to_user((void __user *)xfer.buf,
+					 kbuf + TRAN_FP_XFER_ADDR_LEN, xfer.len))
+			ret = -EFAULT;
+	}
+out:
+	kfree(kbuf);
+	return ret;
+}
+
+/* TRAN_IOC_TRANSFER_RAW_CMD: full duplex transfer, no address framing. */
+static int tran_fp_ioctl_transfer_raw(struct tran_fp_data *tran_fp_datap,
+				      void __user *arg)
+{
+	struct tran_ioc_transfer_raw xfer;
+	u8 *kbuf;
+	int ret;
+
+	if (copy_from_user(&xfer, arg, sizeof(xfer)))
+		return -EFAULT;
+
+	if (!xfer.len || xfer.len > TRAN_FP_XFER_MAX || !xfer.buf)
+		return -EINVAL;
+
+	kbuf = kmalloc(xfer.len, GFP_KERNEL);
+	if (!kbuf)
+		return -ENOMEM;
+
+	if (copy_from_user(kbuf, (void __user *)xfer.buf, xfer.len)) {
+		ret = -EFAULT;
+		goto out;
+	}
+
+	ret = tran_fp_spi_transfer(tran_fp_datap, kbuf, kbuf, xfer.len,
+				   NULL, NULL, 0, 0);
+	if (!ret && copy_to_user((void __user *)xfer.buf, kbuf, xfer.len))
+		ret = -EFAULT;
+out:
+	kfree(kbuf);
+	return ret;
+}
+
+/* TRAN_IOC_SPI_INIT_CFG_CMD: set the default SPI clock. */
+static int tran_fp_ioctl_spi_cfg(void __user *arg)
+{
+	tran_spi_cfg_t cfg;
+
+	if (copy_from_user(&cfg, arg, sizeof(cfg)))
+		return -EFAULT;
+
+	if (cfg.speed_hz && (cfg.speed_hz < TRAN_SPI_SPEED_MIN_HZ ||
+			     cfg.speed_hz > TRAN_SPI_SPEED_MAX_HZ))
+		return -EINVAL;
+
+	tran_fp_spi_speed = cfg.speed_hz;
+	TRAN_FP_INFO("SPI clock set to %u Hz", tran_fp_spi_speed);
+
+	return 0;
+}
+
+
+/* === Silead SIFP_IOC_* ('s') ABI support for X669C fingerprint.silead.default.so === */
+#define SIFP_IOC_MAGIC       's'
+#define SIFP_DEVNAME_LEN     16
+#define SIFP_PROC_VND_LEN    32
+
+struct sifp_dev_key_t {
+	int value;
+	uint32_t flag;
+};
+
+struct sifp_dev_init_t {
+	uint8_t mode;
+	uint8_t bits;
+	uint16_t delay;
+	uint32_t speed;
+	char dev[SIFP_DEVNAME_LEN];
+	uint8_t nl_id;
+	uint8_t dev_id;
+	uint16_t reserve;
+	uint32_t reg;
+	char ta[SIFP_DEVNAME_LEN];
+};
+
+struct sifp_dev_debug_t {
+	uint8_t cmd[4];
+};
+
+#define SIFP_IOC_RESET        _IOW(SIFP_IOC_MAGIC, 10, u8)
+#define SIFP_IOC_ENABLE_IRQ   _IO(SIFP_IOC_MAGIC,  11)
+#define SIFP_IOC_DISABLE_IRQ  _IO(SIFP_IOC_MAGIC,  12)
+#define SIFP_IOC_WAIT_IRQ     _IOR(SIFP_IOC_MAGIC, 13, u8)
+#define SIFP_IOC_CLR_IRQ      _IO(SIFP_IOC_MAGIC,  14)
+#define SIFP_IOC_KEY_EVENT    _IOW(SIFP_IOC_MAGIC, 15, struct sifp_dev_key_t)
+#define SIFP_IOC_INIT         _IOR(SIFP_IOC_MAGIC, 16, struct sifp_dev_init_t)
+#define SIFP_IOC_DEINIT       _IO(SIFP_IOC_MAGIC,  17)
+#define SIFP_IOC_IRQ_STATUS   _IOR(SIFP_IOC_MAGIC, 18, u8)
+#define SIFP_IOC_DEBUG        _IOR(SIFP_IOC_MAGIC, 19, struct sifp_dev_debug_t)
+#define SIFP_IOC_SCR_STATUS   _IOR(SIFP_IOC_MAGIC, 20, u8)
+#define SIFP_IOC_GET_VER      _IOR(SIFP_IOC_MAGIC, 21, char[10])
+#define SIFP_IOC_SET_KMAP     _IOW(SIFP_IOC_MAGIC, 22, uint16_t[7])
+#define SIFP_IOC_ACQ_SPI      _IO(SIFP_IOC_MAGIC,  23)
+#define SIFP_IOC_RLS_SPI      _IO(SIFP_IOC_MAGIC,  24)
+#define SIFP_IOC_PKG_SIZE     _IOR(SIFP_IOC_MAGIC, 25, u8)
+#define SIFP_IOC_DBG_LEVEL    _IOWR(SIFP_IOC_MAGIC,26, u8)
+#define SIFP_IOC_WAKELOCK     _IOW(SIFP_IOC_MAGIC, 27, u8)
+#define SIFP_IOC_PWDN         _IOW(SIFP_IOC_MAGIC, 28, u8)
+#define SIFP_IOC_PROC_NODE    _IOW(SIFP_IOC_MAGIC, 29, char[SIFP_PROC_VND_LEN])
+#define SIFP_IOC_SET_FEATURE  _IOW(SIFP_IOC_MAGIC, 30, u8)
+
+static long tran_fp_silead_ioctl(struct tran_fp_data *d, unsigned int cmd, unsigned long arg)
+{
+	int retval = 0;
+	unsigned int nr = _IOC_NR(cmd);
+
+	switch (nr) {
+	case 16: { /* SIFP_IOC_INIT */
+		struct sifp_dev_init_t init_data;
+		memset(&init_data, 0, sizeof(init_data));
+		init_data.mode = 0;
+		init_data.bits = 8;
+		init_data.delay = 0;
+		init_data.speed = 4000000;
+		strscpy(init_data.dev, "/dev/spidev0.0", sizeof(init_data.dev));
+		init_data.nl_id = TRAN_NETLINK_ROUTE;
+		init_data.dev_id = 0;
+		if (!d->power_is_on && d->power_onoff)
+			d->power_onoff(d, true);
+		if (d->reset)
+			d->reset(d, 5, 5);
+		if (arg && copy_to_user((void __user *)arg, &init_data, sizeof(init_data)))
+			retval = -EFAULT;
+		break;
+	}
+	case 17: /* SIFP_IOC_DEINIT */
+		if (d->disable_irq)
+			d->disable_irq(d);
+		break;
+	case 10: { /* SIFP_IOC_RESET */
+		u8 delay = 5;
+		if (arg && copy_from_user(&delay, (void __user *)arg, sizeof(delay)))
+			delay = 5;
+		if (delay < 2)
+			delay = 2;
+		if (d->reset)
+			d->reset(d, delay, 5);
+		break;
+	}
+	case 11: /* SIFP_IOC_ENABLE_IRQ (0x8001730b or 0x730b) */
+		if (!d->irq)
+			tran_init_eint(d);
+		if (d->irq && g_tran_fp_req_irq_times == 0) {
+			retval = request_threaded_irq(d->irq, NULL, tran_irq,
+					IRQF_TRIGGER_RISING | IRQF_ONESHOT, "silead_fp_irq", d);
+			if (!retval) {
+				g_tran_fp_req_irq_times = 1;
+				d->irq_count = 1;
+				enable_irq_wake(d->irq);
+				TRAN_FP_INFO("Silead IRQ %d registered & enabled\n", d->irq);
+			} else {
+				TRAN_FP_ERROR("Silead request_threaded_irq(%d) failed: %d\n", d->irq, retval);
+			}
+		} else if (d->irq && d->enable_irq) {
+			d->enable_irq(d);
+		} else {
+			TRAN_FP_ERROR("Silead ENABLE_IRQ: invalid irq=%d\n", d->irq);
+			retval = -EINVAL;
+		}
+		break;
+	case 12: /* SIFP_IOC_DISABLE_IRQ */
+		if (d->disable_irq)
+			d->disable_irq(d);
+		break;
+	case 13: /* SIFP_IOC_WAIT_IRQ */
+		d->RcvIRQ = 0;
+		mutex_unlock(&d->buf_lock);
+		retval = wait_event_interruptible_timeout(d->wq_irq_return,
+				d->RcvIRQ != 0 || d->cancel != 0,
+				msecs_to_jiffies(2000));
+		mutex_lock(&d->buf_lock);
+		if (retval > 0)
+			retval = 0;
+		else if (retval == 0)
+			retval = -ETIMEDOUT;
+		d->RcvIRQ = 0;
+		break;
+	case 14: /* SIFP_IOC_CLR_IRQ */
+		d->RcvIRQ = 0;
+		break;
+	case 18: { /* SIFP_IOC_IRQ_STATUS */
+		u8 st = (d->irq_gpio >= 0) ? (u8)gpio_get_value(d->irq_gpio) : 0;
+		if (arg && copy_to_user((void __user *)arg, &st, sizeof(st)))
+			retval = -EFAULT;
+		break;
+	}
+	case 20: { /* SIFP_IOC_SCR_STATUS */
+		u8 st = 1;
+		if (arg && copy_to_user((void __user *)arg, &st, sizeof(st)))
+			retval = -EFAULT;
+		break;
+	}
+	case 21: { /* SIFP_IOC_GET_VER */
+		char ver[10] = "0.3.6";
+		if (arg && copy_to_user((void __user *)arg, ver, sizeof(ver)))
+			retval = -EFAULT;
+		break;
+	}
+	case 2:  /* SIFP_IOC_ACQ_SPI legacy / power */
+	case 23: /* SIFP_IOC_ACQ_SPI */
+		if (d->spi_clk_on)
+			d->spi_clk_on(d);
+		break;
+	case 3:  /* SIFP_IOC_RLS_SPI legacy / power */
+	case 24: /* SIFP_IOC_RLS_SPI */
+		if (d->spi_clk_off)
+			d->spi_clk_off(d);
+		break;
+	case 28: { /* SIFP_IOC_PWDN */
+		u8 mode = 0;
+		if (arg && copy_from_user(&mode, (void __user *)arg, sizeof(mode)))
+			mode = 0;
+		if (mode == 1 && d->power_onoff) {
+			d->power_onoff(d, false);
+		} else if (mode == 2 && d->power_onoff) {
+			d->power_onoff(d, false);
+			msleep(100);
+			d->power_onoff(d, true);
+		}
+		break;
+	}
+	case 27: { /* SIFP_IOC_WAKELOCK */
+		u8 lock = 0;
+		if (arg && !copy_from_user(&lock, (void __user *)arg, sizeof(lock)) && lock && d->tran_wakelock)
+			__pm_wakeup_event(d->tran_wakelock, msecs_to_jiffies(1500));
+		break;
+	}
+	case 25: { /* SIFP_IOC_PKG_SIZE */
+		u8 sz = 0;
+		if (arg && copy_to_user((void __user *)arg, &sz, sizeof(sz)))
+			retval = -EFAULT;
+		break;
+	}
+	case 15: /* SIFP_IOC_KEY_EVENT */
+	case 19: /* SIFP_IOC_DEBUG */
+	case 22: /* SIFP_IOC_SET_KMAP */
+	case 26: /* SIFP_IOC_DBG_LEVEL */
+	case 29: /* SIFP_IOC_PROC_NODE */
+	case 30: /* SIFP_IOC_SET_FEATURE */
+		retval = 0;
+		break;
+	default:
+		TRAN_FP_INFO("Silead unhandled ioctl cmd=0x%x nr=%u\n", cmd, nr);
+		retval = 0;
+		break;
+	}
+	return retval;
+}
+
+static long tran_fp_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	int	err = 0;
+	int	retval = 0;
+	struct tran_fp_data	*tran_fp_datap = NULL;
+	struct spi_device *tran_fp_dev = NULL;
+	PWR_VAL_U power_val;
+	struct tran_ioc_chip_info info;
+	tran_key_nav_event_t key_nav_event = TRAN_KEY_NAV_NONE;
+	tran_key_nav_t tran_key_nav = {TRAN_KEY_NAV_NONE, 0};
+	u8 netlink_route = TRAN_NETLINK_ROUTE;
+	u8 need_update = 0;
+	unsigned int val = 0;
+
+	if (_IOC_TYPE(cmd) != SIFP_IOC_MAGIC) {
+		if (_IOC_DIR(cmd) & _IOC_READ)
+			err = !access_ok(VERIFY_WRITE, (void __user *)arg, _IOC_SIZE(cmd));
+		if (err == 0 && _IOC_DIR(cmd) & _IOC_WRITE)
+			err = !access_ok(VERIFY_READ, (void __user *)arg, _IOC_SIZE(cmd));
+		if (err) {
+			TRAN_FP_ERROR(" cannot access read! ======\n");
+			return -EFAULT;
+		}
+	}
+	tran_fp_datap = filp->private_data;
+	if (tran_fp_datap == NULL) {
+		TRAN_FP_ERROR(" tran_fp_datap is NULL ! ======\n");
+		return -EINVAL;
+	}
+	tran_fp_datap->cancel = 0;
+	spin_lock_irq(&tran_fp_datap->spi_lock);
+#ifdef CONFIG_TRAN_FP_DRV_MODE_SPI
+	tran_fp_dev = spi_dev_get(tran_fp_datap->tran_fp_dev);
+#else
+	tran_fp_dev = (tran_fp_datap->tran_fp_dev && get_device(&tran_fp_datap->tran_fp_dev->dev)) ? tran_fp_datap->tran_fp_dev : NULL;
+#endif
+	spin_unlock_irq(&tran_fp_datap->spi_lock);
+	if (tran_fp_dev == NULL) {
+		TRAN_FP_ERROR(" no tran_fp_dev! ======\n");
+		return -ESHUTDOWN;
+	}
+	mutex_lock(&tran_fp_datap->buf_lock);
+	if (_IOC_TYPE(cmd) == SIFP_IOC_MAGIC) {
+		retval = tran_fp_silead_ioctl(tran_fp_datap, cmd, arg);
+		mutex_unlock(&tran_fp_datap->buf_lock);
+		spi_dev_put(tran_fp_dev);
+		return retval;
+	}
+	switch (cmd) {
+		case TRAN_IOC_INIT:
+			TRAN_FP_INFO(" TRAN_IOC_INIT tran init======\n");
+
+			if (copy_to_user((void __user *)arg, (void *)&netlink_route, sizeof(u8))) {
+				retval = -EFAULT;
+				break;
+			}
+
+			if (tran_fp_datap->system_status) {
+				TRAN_FP_INFO(" system re-started======\n");
+				break;
+			}
+			retval = request_threaded_irq(tran_fp_datap->irq, NULL, tran_irq,
+					IRQF_TRIGGER_RISING | IRQF_ONESHOT, "goodix_fp_irq", tran_fp_datap);
+			if (!retval) {
+				TRAN_FP_INFO(" irq thread request success!\n");
+				g_tran_fp_req_irq_times = 1;
+			}
+			else {
+				TRAN_FP_ERROR(" irq thread request failed, retval=%d\n", retval);
+				break;
+			}
+			retval = enable_irq_wake(tran_fp_datap->irq);
+			if (retval < 0 ) {
+				TRAN_FP_ERROR(" enable_irq_wake failed , retval = %d \n", retval);
+				free_irq(tran_fp_datap->irq, tran_fp_datap);
+				break;
+			} else {
+				TRAN_FP_INFO(" enable_irq_wake successful======\n");
+				tran_fp_datap->irq_count = 1;
+			}
+			tran_fp_datap->disable_irq(tran_fp_datap);
+			tran_fp_datap->sig_count = 0;
+			tran_fp_datap->system_status = 1;
+			TRAN_FP_INFO(" tran init finished======\n");
+			break;
+
+		case TRAN_IOC_CHIP_INFO:
+			TRAN_FP_INFO(" TRAN_IOC_CHIP_INFO ======\n");
+			if (copy_from_user(&info, (struct tran_ioc_chip_info *)arg, sizeof(struct tran_ioc_chip_info))) {
+				retval = -EFAULT;
+				break;
+			}
+			g_fp_vendor_id = info.vendor_id;
+			info.icname[sizeof(info.icname) - 1] = '\0';
+			strscpy(g_tran_fp_datap->ic_name, info.icname,
+				sizeof(g_tran_fp_datap->ic_name));
+			setVendorName();
+			TRAN_FP_INFO(" vendor_id 0x%x\n", g_fp_vendor_id);
+			TRAN_FP_INFO(" mode 0x%x\n", info.mode);
+			TRAN_FP_INFO(" operation 0x%x\n", info.operation);
+			TRAN_FP_INFO(" icname 0x%s\n", info.icname);
+			break;
+
+		case TRAN_IOC_EXIT:
+			TRAN_FP_INFO(" TRAN_IOC_EXIT ======\n");
+			tran_fp_datap->disable_irq(tran_fp_datap);
+			if (tran_fp_datap->irq && g_tran_fp_req_irq_times == 1) {
+				free_irq(tran_fp_datap->irq, tran_fp_datap);
+				g_tran_fp_req_irq_times = 0;
+				tran_fp_datap->irq_count = 0;
+			}
+			tran_fp_datap->system_status = 0;
+			TRAN_FP_INFO(" tran exit finished ======\n");
+			break;
+
+		case TRAN_IOC_RESET:
+			TRAN_FP_INFO(" tran chip reset command\n");
+			tran_fp_datap->reset(tran_fp_datap, tran_fp_datap->inter_delay, tran_fp_datap->post_delay);
+			break;
+
+		case TRAN_IOC_ENABLE_IRQ:
+			TRAN_FP_INFO(" TRAN_IOC_ENABLE_IRQ ======\n");
+			tran_fp_datap->enable_irq(tran_fp_datap);
+			break;
+
+		case TRAN_IOC_DISABLE_IRQ:
+			TRAN_FP_INFO(" TRAN_IOC_DISABLE_IRQ ======\n");
+			tran_fp_datap->disable_irq(tran_fp_datap);
+			break;
+
+		case TRAN_IOC_ENABLE_SPI_CLK:
+			TRAN_FP_INFO(" TRAN_IOC_ENABLE_SPI_CLK ======\n");
+			tran_fp_datap->spi_clk_on(tran_fp_datap);
+			break;
+
+		case TRAN_IOC_DISABLE_SPI_CLK:
+			TRAN_FP_INFO(" TRAN_IOC_DISABLE_SPI_CLK ======\n");
+			tran_fp_datap->spi_clk_off(tran_fp_datap);
+			break;
+
+		case TRAN_IOC_ENABLE_POWER:
+			TRAN_FP_INFO(" TRAN_IOC_ENABLE_POWER ======\n");
+			tran_fp_datap->power_init(tran_fp_datap, true);
+			tran_fp_datap->power_onoff(tran_fp_datap, true);
+			tran_fp_get_power_val(tran_fp_datap, &power_val);
+			tran_fp_datap->reset(tran_fp_datap, tran_fp_datap->inter_delay, tran_fp_datap->post_delay);
+			break;
+
+		case TRAN_IOC_DISABLE_POWER:
+			TRAN_FP_INFO(" TRAN_IOC_DISABLE_POWER ======\n");
+			tran_fp_datap->power_onoff(tran_fp_datap, false);
+			tran_fp_get_power_val(tran_fp_datap, &power_val);
+			tran_fp_datap->power_init(tran_fp_datap, false);
+			break;
+
+		case TRAN_IOC_INPUT_KEY_EVENT:
+			TRAN_FP_INFO(" TRAN_IOC_INPUT_KEY_EVENT ======\n");
+			if (copy_from_user(&tran_key_nav, (tran_key_nav_t *)arg, sizeof(tran_key_nav_t))) {
+				TRAN_FP_ERROR("Failed to copy input key event from user to kernel\n");
+				retval = -EFAULT;
+				break;
+			}
+			if ((TRAN_KEY_NAV_POWER == tran_key_nav.key || TRAN_KEY_NAV_CAMERA == tran_key_nav.key) && (tran_key_nav.value == 1)) {
+				tran_fp_report_key_nav_event(tran_fp_datap->input, &tran_key_nav);
+				tran_key_nav.value = 0;
+				tran_fp_report_key_nav_event(tran_fp_datap->input, &tran_key_nav);
+				tran_key_nav.value = 1;
+			}
+			if (TRAN_KEY_NAV_HOME == tran_key_nav.key) {
+				tran_key_nav_adjust_type_value(&(tran_key_nav.key), TRAN_IOC_INPUT_KEY_EVENT);
+				tran_fp_report_key_nav_event(tran_fp_datap->input, &tran_key_nav);
+			}
+			break;
+
+		case TRAN_IOC_NAV_EVENT:
+			TRAN_FP_INFO(" TRAN_IOC_NAV_EVENT ======\n");
+			if (copy_from_user(&key_nav_event, (tran_key_nav_event_t *)arg, sizeof(tran_key_nav_event_t))) {
+				TRAN_FP_ERROR("Failed to copy nav event from user to kernel\n");
+				retval = -EFAULT;
+				break;
+			}
+			tran_key_nav_adjust_type_value(&key_nav_event, TRAN_IOC_NAV_EVENT);
+			tran_key_nav.key = key_nav_event;
+			tran_key_nav.value = 1;
+			tran_fp_report_key_nav_event(tran_fp_datap->input, &tran_key_nav);
+			tran_key_nav.value = 0;
+			tran_fp_report_key_nav_event(tran_fp_datap->input, &tran_key_nav);
+			break;
+
+		case TRAN_IOC_TRANSFER_CMD:
+			TRAN_FP_INFO(" TRAN_IOC_TRANSFER_CMD ======\n");
+			if (!tran_fp_allow_ree_transfer) {
+				TRAN_FP_ERROR("REE transfer disabled (tran_fp_allow_ree_transfer=0)");
+				retval = -EOPNOTSUPP;
+				break;
+			}
+			retval = tran_fp_ioctl_transfer(tran_fp_datap,
+							(void __user *)arg);
+			break;
+
+		case TRAN_IOC_TRANSFER_RAW_CMD:
+			TRAN_FP_INFO(" TRAN_IOC_TRANSFER_RAW_CMD ======\n");
+			if (!tran_fp_allow_ree_transfer) {
+				TRAN_FP_ERROR("REE transfer disabled (tran_fp_allow_ree_transfer=0)");
+				retval = -EOPNOTSUPP;
+				break;
+			}
+			retval = tran_fp_ioctl_transfer_raw(tran_fp_datap,
+							    (void __user *)arg);
+			break;
+
+		case TRAN_IOC_SPI_INIT_CFG_CMD:
+			TRAN_FP_INFO(" TRAN_IOC_SPI_INIT_CFG_CMD ======\n");
+			retval = tran_fp_ioctl_spi_cfg((void __user *)arg);
+			break;
+
+		case TRAN_IOC_ENTER_SLEEP_MODE:
+			TRAN_FP_INFO(" TRAN_IOC_ENTER_SLEEP_MODE ======\n");
+			break;
+		case TRAN_IOC_GET_FW_INFO:
+			TRAN_FP_INFO(" TRAN_IOC_GET_FW_INFO ======\n");
+			need_update = tran_fp_datap->need_update;
+			TRAN_FP_DEBUG(" firmware info  0x%x\n", need_update);
+			if (copy_to_user((void __user *)arg, (void *)&need_update, sizeof(u8))) {
+				TRAN_FP_ERROR("Failed to copy data to user\n");
+				retval = -EFAULT;
+			}
+			break;
+		case TRAN_IOC_REMOVE:
+			TRAN_FP_INFO(" TRAN_IOC_REMOVE ======\n");
+			tran_netlink_destroy(tran_fp_datap);
+			tran_netlink_bio_destroy(tran_fp_datap);
+			mutex_lock(&tran_fp_datap->release_lock);
+			if (tran_fp_datap->input == NULL) {
+				mutex_unlock(&tran_fp_datap->release_lock);
+				break;
+			}
+			input_unregister_device(tran_fp_datap->input);
+			tran_fp_datap->input = NULL;
+			mutex_unlock(&tran_fp_datap->release_lock);
+			sysfs_remove_group(&tran_fp_datap->tran_fp_dev->dev.kobj, &tran_fp_attribute_group);
+			misc_deregister(&tran_fp_datap->miscdev);
+			list_del(&tran_fp_datap->device_entry);
+			tran_fp_datap->power_onoff(tran_fp_datap, false);
+			tran_fp_get_power_val(tran_fp_datap, &power_val);
+			tran_fp_datap->power_init(tran_fp_datap, false);
+			tran_fp_datap->spi_clk_off(tran_fp_datap);
+			mutex_lock(&tran_fp_datap->release_lock);
+			if (tran_fp_datap->tran_buffer != NULL) {
+				kfree(tran_fp_datap->tran_buffer);
+				tran_fp_datap->tran_buffer = NULL;
+			}
+			mutex_unlock(&tran_fp_datap->release_lock);
+			spi_set_drvdata(tran_fp_datap->tran_fp_dev, NULL);
+			tran_fp_datap->tran_fp_dev = NULL;
+			mutex_destroy(&tran_fp_datap->buf_lock);
+			mutex_destroy(&tran_fp_datap->release_lock);
+			TRAN_FP_INFO(" TRAN_IOC_REMOVE leave======\n");
+			break;
+
+
+		case TRAN_FP_READ_FP_ID:
+			/*
+			 * Userspace asks the kernel to identify the sensor.  The
+			 * answer is reported over netlink, like the stock module:
+			 * FP_ID_PASS on success, FP_ID_FAILED otherwise.  When the
+			 * HAL already declared that it knows the chip
+			 * (TRAN_FP_OPT_SUPPORT) detection is skipped.
+			 */
+			TRAN_FP_INFO(" TRAN_FP_READ_FP_ID ======\n");
+			if (tran_fp_datap->tran_opt_fp_support)
+				break;
+			retval = tran_get_fp_sensor_chip_id(tran_fp_datap);
+			if (retval < 0) {
+				TRAN_FP_ERROR("the finger chip type has error!");
+				tran_netlink_send(tran_fp_datap,
+						  TRAN_NETLINK_FP_ID_FAILED);
+				retval = 0;
+			} else {
+				tran_netlink_send(tran_fp_datap,
+						  TRAN_NETLINK_FP_ID_PASS);
+			}
+			break;
+
+		case TRAN_FP_TEE_AFINITY:
+//			if (copy_from_user(&val, (int __user *)arg, sizeof(val)))
+//				TRAN_FP_INFO(" TRAN_FP_TEE_AFINITY val = %x \n",val);
+//			if(val) {
+//				set_tee_worker_threads_on_big_core(true,tran_fp_datap->tran_tee_afinity);
+//				tee_set_affinity();
+//				TRAN_FP_ERROR("set_tee_worker_threads_on_big_core true \n");
+//			} else {
+//				set_tee_worker_threads_on_big_core(false,0x00);
+//				tee_set_affinity();
+//				TRAN_FP_ERROR("set_tee_worker_threads_on_big_core false \n");
+//			}
+			break;
+		case TRAN_FP_OPENHAL_STATUS:
+			if (copy_from_user(&val, (int __user *)arg, sizeof(val)))
+				TRAN_FP_INFO(" TRAN_FP_OPENHAL_FLAG = %d \n",val);
+			if(val)
+			{
+				tran_fp_datap->tran_openHal_flag = 1;
+				TRAN_FP_INFO("Write openHal_flag\n");
+			} else {
+				if (copy_to_user((int __user *)arg, (int *)&tran_fp_datap->tran_openHal_flag, sizeof(int))) {
+					TRAN_FP_ERROR("Failed to copy data to user\n");
+					retval = -EFAULT;
+					break;
+				}
+				TRAN_FP_INFO("Read  openHal_flag\n");
+			}
+			break;
+
+		case TRAN_FP_OPT_SUPPORT:
+			tran_fp_datap->tran_opt_fp_support = 1;
+			TRAN_FP_INFO(" opt fingerprint support");
+			break;
+        case TRAN_FP_HISTORY_SUPPORT:
+            if (copy_to_user((bool __user *)arg, (bool *)&tran_fp_datap->history_support, sizeof(bool))) {
+                TRAN_FP_ERROR("Failed to copy history support to user\n");
+            }
+            break;
+		default:
+			TRAN_FP_ERROR("tran doesn't support this command(%#08x), _IOC_TYPE(cmd) = %c, _IOC_NR(cmd) = %#08x", cmd, _IOC_TYPE(cmd), _IOC_NR(cmd));
+			break;
+	}
+	mutex_unlock(&tran_fp_datap->buf_lock);
+	spi_dev_put(tran_fp_dev);
+	return retval;
+}
+
+#ifdef CONFIG_COMPAT
+static long tran_fp_compat_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
+{
+	return tran_fp_ioctl(filp, cmd, (unsigned long)compat_ptr(arg));
+}
+#else
+#define tran_fp_compat_ioctl NULL
+#endif /* CONFIG_COMPAT */
+
+static unsigned int tran_fp_poll( struct file *filp, struct poll_table_struct *wait)
+{
+	unsigned int ret = 0;
+	poll_wait(filp, &g_tran_fp_datap->wq_irq_return, wait);
+	if (g_tran_fp_datap->cancel == 1) {
+		TRAN_FP_INFO(" chipone cancle\n");
+		ret =  POLLERR;
+		g_tran_fp_datap->cancel = 0;
+		return ret;
+	} else if ( g_tran_fp_datap->RcvIRQ) {
+		if (g_tran_fp_datap->RcvIRQ == 2) {
+			TRAN_FP_INFO("chipone get fp on notify\n");
+			ret |= POLLIN;
+			ret |= POLLHUP;
+		} else {
+			TRAN_FP_INFO("chipone get irq\n");
+			ret |= POLLIN;
+			ret |= POLLRDNORM;
+		}
+	}  else {
+		ret = 0;
+	}
+	return ret;
+}
+
+static ssize_t vendor_name_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf);
+static ssize_t vendor_name_store(struct kobject *kobj,struct kobj_attribute *attr,const char *buf, size_t n);
+static ssize_t ic_name_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf);
+static ssize_t ic_name_store(struct kobject *kobj,struct kobj_attribute *attr,const char *buf, size_t n);
+static ssize_t fod_location_xy_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf);
+static ssize_t fod_location_xy_store(struct kobject *kobj,struct kobj_attribute *attr,const char *buf, size_t n);
+
+#define tran_attr(_name) \
+	static struct kobj_attribute _name##_attr = {	\
+		.attr	= {				\
+			.name = __stringify(_name),	\
+			.mode = 0664,			\
+		},					\
+		.show	= _name##_show,			\
+		.store	= _name##_store,		\
+	}
+
+tran_attr(vendor_name);
+tran_attr(ic_name);
+tran_attr(fod_location_xy);
+
+
+static struct attribute * g[] = {
+	&vendor_name_attr.attr,
+	&ic_name_attr.attr,
+	&fod_location_xy_attr.attr,
+	NULL,
+};
+
+static struct attribute_group vendor_attr_group = {
+	.attrs = g,
+};
+
+static DEFINE_MUTEX(vendor_name_lock);
+static DEFINE_MUTEX(ic_name_lock);
+
+static ssize_t vendor_name_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	char *str = buf;
+
+	mutex_lock(&vendor_name_lock);
+	str += sprintf(str, "%s\n", g_tran_fp_datap->vendor_name);
+	//    *str++ = '\n';
+	mutex_unlock(&vendor_name_lock);
+	return (str - buf);
+}
+
+static ssize_t vendor_name_store(struct kobject *kobj,struct kobj_attribute *attr,const char *buf, size_t n)
+{
+	mutex_lock(&vendor_name_lock);
+	TRAN_FP_INFO("[%s]has not been implemented.\n", __func__);
+	mutex_unlock(&vendor_name_lock);
+	return n;
+}
+static ssize_t ic_name_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	char *str = buf;
+	mutex_lock(&ic_name_lock);
+	str += sprintf(str, "%s\n", g_tran_fp_datap->ic_name);
+	//    *str++ = '\n';
+	mutex_unlock(&ic_name_lock);
+	return (str - buf);
+}
+static ssize_t ic_name_store(struct kobject *kobj,struct kobj_attribute *attr,const char *buf, size_t n)
+{
+	mutex_lock(&ic_name_lock);
+	TRAN_FP_INFO("[%s]has not been implemented.\n", __func__);
+	mutex_unlock(&ic_name_lock);
+	return n;
+}
+
+static ssize_t fod_location_xy_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	char *str = buf;
+	mutex_lock(&ic_name_lock);
+	str += sprintf(str, "%s", g_tran_fp_datap->fod_location_xy);
+	mutex_unlock(&ic_name_lock);
+	return (str - buf);
+}
+static ssize_t fod_location_xy_store(struct kobject *kobj,struct kobj_attribute *attr,const char *buf, size_t n)
+{
+	mutex_lock(&ic_name_lock);
+	TRAN_FP_INFO("[%s]has not been implemented.\n", __func__);
+	mutex_unlock(&ic_name_lock);
+	return n;
+}
+
+
+static int tran_fp_open(struct inode *inode, struct file *filp)
+{
+	struct tran_fp_data	*tran_fp_datap;
+	int	status = -ENXIO;
+	TRAN_FP_INFO("entered!");
+
+	mutex_lock(&device_list_lock);
+	list_for_each_entry(tran_fp_datap, &device_list, device_entry)
+	{
+		if (tran_fp_datap->devno == inode->i_rdev) {
+			status = 0;
+			break;
+		}
+	}
+	if (status == 0) {
+		if (!tran_fp_datap->tran_buffer) {
+			tran_fp_datap->tran_buffer = kmalloc(bufsiz, GFP_KERNEL);
+			if (!tran_fp_datap->tran_buffer) {
+				TRAN_FP_ERROR("open no memory\n");
+				status = -ENOMEM;
+			}
+		}
+		if (status == 0) {
+			tran_fp_datap->users++;
+			tran_fp_datap->device_available = 1;
+			filp->private_data = tran_fp_datap;
+			nonseekable_open(inode, filp);
+		}
+
+	} else
+		TRAN_FP_INFO("tran_fp_datap: nothing for minor %d\n", iminor(inode));
+	mutex_unlock(&device_list_lock);
+	return status;
+}
+
+static int tran_fp_release(struct inode *inode, struct file *filp)
+{
+	struct tran_fp_data	*tran_fp_datap;
+	int			status = 0;
+
+	TRAN_FP_INFO("entered!");
+	mutex_lock(&device_list_lock);
+	tran_fp_datap = filp->private_data;
+	filp->private_data = NULL;
+	//tran_fp_datap->spi_clk_off(tran_fp_datap);
+
+	/* last close? */
+	tran_fp_datap->users--;
+	if (tran_fp_datap->users <= 0) {
+		tran_fp_datap->disable_irq(tran_fp_datap);
+		if (tran_fp_datap->tran_buffer) {
+			kfree(tran_fp_datap->tran_buffer);
+			tran_fp_datap->tran_buffer = NULL;
+		}
+		/* ... after we unbound from the underlying device? */
+	}
+	tran_fp_datap->device_available = 0;
+	mutex_unlock(&device_list_lock);
+	return status;
+}
+
+static const struct file_operations tran_fp_fops = {
+	.owner = THIS_MODULE,
+	.unlocked_ioctl = tran_fp_ioctl,
+	.compat_ioctl = tran_fp_compat_ioctl,
+	.open = tran_fp_open,
+	.release = tran_fp_release,
+	.poll = tran_fp_poll,
+};
+
+
+static int  tran_fp_probe(struct spi_device *tran_fp_dev)
+{
+	struct tran_fp_data	*tran_fp_datap;
+	int	status = 0;
+	// unsigned char *chip_id_str = NULL;
+	PWR_VAL_U power_val;
+
+
+	TRAN_FP_INFO("enter");
+	tran_fp_datap = kzalloc(sizeof(*tran_fp_datap), GFP_KERNEL);
+	if (!tran_fp_datap) {
+		TRAN_FP_ERROR("no enough mem for tran_fp_datap!");
+		status = -ENOMEM;
+		goto tran_kzalloc_err;
+	}
+
+	g_tran_fp_datap = tran_fp_datap;
+	tran_fp_datap->tran_fp_dev = tran_fp_dev;
+	tran_fp_dev->bits_per_word = 8;
+	tran_fp_dev->max_speed_hz = 4000000;
+	tran_fp_dev->mode = SPI_MODE_0;
+	tran_fp_datap->miscdev.minor = TRAN_FP_STATIC_MINOR;
+	tran_fp_datap->miscdev.name = "silead_fp";
+	tran_fp_datap->miscdev.fops = &tran_fp_fops;
+	tran_fp_datap->inter_delay = 10000;
+	tran_fp_datap->post_delay = 10000;
+
+	if (tran_fp_datap->tran_buffer == NULL) {
+		tran_fp_datap->tran_buffer = kzalloc(bufsiz, GFP_KERNEL);
+		if (tran_fp_datap->tran_buffer == NULL) {
+			status = -ENOMEM;
+			goto err_buf;
+		}
+	}
+	status = tran_fp_parse_dts_file(tran_fp_datap);
+	if (status < 0) {
+		TRAN_FP_ERROR(" tran_fp_parse_dts_file failed");
+		goto dts_parse_err;
+	}
+
+	tran_register_base_ops(tran_fp_datap);
+	status = tran_fp_datap->resource_init(tran_fp_datap);
+	if (status < 0) {
+		TRAN_FP_ERROR("resource_init failed! status = %d", status);
+		goto resource_init_err;
+	}
+	if(tran_fp_datap->fp_regulator_support) {
+		status = tran_fp_datap->power_init(tran_fp_datap, true);
+		if (status < 0) {
+			TRAN_FP_ERROR("power init failed! err=%d", status);
+			goto tran_pwr_init_err;
+		}
+		tran_fp_reset_gpio_low(tran_fp_datap);
+		mdelay(10);
+		status = tran_fp_datap->power_onoff(tran_fp_datap, true);
+		if (status < 0) {
+			TRAN_FP_ERROR("power on failed! err=%d\n", status);
+			goto tran_pwr_onoff_err;
+		}
+		mdelay(10);
+		status = tran_fp_get_power_val(tran_fp_datap, &power_val);
+	}
+	if(IS_ERR(tran_fp_datap->pins_spi_default)){
+		TRAN_FP_ERROR("pinctrl_lookup_state spi_default failed!");
+	} else {
+		status = pinctrl_select_state(tran_fp_datap->tran_pinctrl, tran_fp_datap->pins_spi_default);
+		if(status) {
+			TRAN_FP_ERROR("[tran]cannot set spi default state, ret = %d \n", status);
+		} else
+			TRAN_FP_INFO("[tran] set spi default state success!");
+	}
+	tran_fp_datap->spi_clk_on(tran_fp_datap);
+
+	/*
+	 * Identify the sensor over SPI, like the stock module does.  A failure
+	 * here is not fatal: the HAL can still ask later through
+	 * TRAN_FP_READ_FP_ID, and userspace falls back to TRAN_IOC_CHIP_INFO.
+	 */
+	if (tran_fp_detect_chip) {
+		status = tran_get_fp_sensor_chip_id(tran_fp_datap);
+		if (status < 0) {
+			TRAN_FP_ERROR("fingerprint chip not detected (%d), continuing",
+				      status);
+			/* Keep HAL usable with the DT-declared Goodix TEE name. */
+			setVendorName();
+		}
+		status = 0;
+	}
+
+	//tran_fp_datap->reset(tran_fp_datap, TRAN_INIT_INTER_CHIP_RESET_DELAY, TRAN_INIT_POST_CHIP_RESET_DELAY);
+	fp_sys_kobj = kobject_create_and_add("tran_fp", kernel_kobj);
+	if (!fp_sys_kobj) {
+		TRAN_FP_ERROR("%s, Failed to create /sys/kernel/tran_fp dir\n", __func__);
+		status = -ENOMEM;
+		goto sys_dir_tran_fp_create_err;
+	}
+			TRAN_FP_INFO("[tran] kobject_create_and_add");
+	status = sysfs_create_group(fp_sys_kobj, &vendor_attr_group);
+	if (status) {
+		TRAN_FP_ERROR("%s, Failed to create /sys/kernel/tran_fp/vendor_name node\n", __func__);
+		goto sys_fp_node_create_err;
+	}
+			TRAN_FP_INFO("[tran] sysfs_create_group");
+	status = misc_register(&tran_fp_datap->miscdev);
+	if (status < 0) {
+		TRAN_FP_ERROR(" misc_register failed");
+		goto misc_register_err;
+	}
+	if (status == 0) {
+		mutex_lock(&device_list_lock);
+		tran_fp_datap->devno = MKDEV(MISC_MAJOR, tran_fp_datap->miscdev.minor);
+		list_add(&tran_fp_datap->device_entry, &device_list);
+		mutex_unlock(&device_list_lock);
+	}
+
+	status = tran_proc_init(tran_fp_datap);
+	if (status < 0) {
+		TRAN_FP_ERROR(" tran_proc_init failed");
+		goto proc_init_err;
+	}
+
+	status = tran_fp_input_init();
+	if (status < 0) {
+		TRAN_FP_ERROR(" tran_fp_input_init failed");
+		goto input_init_err;
+	}
+
+	status = tran_fp_irq_init();
+	if (status < 0) {
+		TRAN_FP_ERROR(" tran_fp_irq_init failed");
+		goto netlink_init_err;
+	}
+
+	status = tran_netlink_init(tran_fp_datap);
+	if (status < 0) {
+		TRAN_FP_ERROR(" tran_netlink_init failed");
+		goto netlink_init_err;
+	}
+	status = tran_netlink_bio_init(tran_fp_datap);
+	if (status < 0) {
+		TRAN_FP_ERROR(" tran_netlink_bio_init failed");
+		goto netlink_init_err;
+	}
+#ifdef CONFIG_HAS_EARLYSUSPEND
+	register_early_suspend(&tran_fp_datap->early_suspend);
+#else
+	//fb_register_client(&tran_fp_datap->notifier);
+	fb_register_client(&tran_fp_datap->notifier);
+#endif
+	//app_get_fingerprint_name(tran_fp_datap->modalias);
+	tran_fp_datap->probe_finish = 1;
+	tran_fp_datap->is_sleep_mode = 0;
+	tran_fp_datap->device_available = 1;
+
+	if (status == 0) {
+		TRAN_FP_INFO("%s success! \n", __func__);
+		spi_set_drvdata(tran_fp_dev, tran_fp_datap);
+		tran_fp_datap->spi_clk_off(tran_fp_datap);
+	} else {
+		tran_fp_datap->shutdown(tran_fp_datap);
+netlink_init_err:
+		if (tran_fp_datap->irq && g_tran_fp_req_irq_times == 1) {
+			free_irq(tran_fp_datap->irq,tran_fp_datap);
+			tran_fp_datap->irq_count = 0;
+			g_tran_fp_req_irq_times = 0;
+		}
+		input_unregister_device(tran_fp_datap->input);
+		tran_fp_datap->input = NULL;
+input_init_err:
+		tran_proc_deinit(tran_fp_datap);
+proc_init_err:
+		mutex_lock(&device_list_lock);
+		list_del(&tran_fp_datap->device_entry);
+		mutex_unlock(&device_list_lock);
+		misc_deregister(&tran_fp_datap->miscdev);
+
+misc_register_err:
+		sysfs_remove_group(fp_sys_kobj, &vendor_attr_group);
+sys_fp_node_create_err:
+		kobject_del(fp_sys_kobj);
+sys_dir_tran_fp_create_err:
+		tran_fp_datap->spi_clk_off(tran_fp_datap);
+dts_parse_err:
+		if (tran_fp_datap->tran_pinctrl) {
+			devm_pinctrl_put(tran_fp_datap->tran_pinctrl);
+			tran_fp_datap->tran_pinctrl = NULL;
+		}
+#ifndef CONFIG_TRAN_FP_DRV_MODE_SPI
+		devm_clk_put(&tran_fp_datap->tran_fp_dev->dev, tran_fp_datap->clk);
+#endif
+		tran_fp_datap->power_onoff(tran_fp_datap, false);
+tran_pwr_onoff_err:
+		tran_fp_datap->power_init(tran_fp_datap, false);
+		destroy_workqueue(tran_fp_datap->wqueue);
+#ifdef CONFIG_PM_SLEEP
+		wakeup_source_unregister(tran_fp_datap->tran_wakelock);
+#else
+		wake_lock_destroy(&tran_fp_datap->tran_wakelock);
+#endif
+		mutex_destroy(&tran_fp_datap->buf_lock);
+		mutex_destroy(&tran_fp_datap->release_lock);
+
+tran_pwr_init_err:
+resource_init_err:
+		kfree(tran_fp_datap->tran_buffer);
+		tran_fp_datap->tran_buffer = NULL;
+err_buf:
+		//#ifdef CONFIG_TRAN_FP_DRV_MODE_SPI
+		//spi_setup_fail:
+		//#endif
+		g_tran_fp_datap = NULL;
+		kfree(tran_fp_datap);
+		tran_fp_datap = NULL;
+	}
+tran_kzalloc_err:
+	return status;
+
+}
+
+static int tran_fp_remove(struct spi_device * spi)
+{
+	struct tran_fp_data  *tran_fp_datap = spi_get_drvdata(spi);
+	PWR_VAL_U power_val;
+	int status = 0;
+	TRAN_FP_INFO(" entered!\n");
+	/* make sure ops on existing fds can abort cleanly */
+	tran_fp_datap->shutdown(tran_fp_datap);
+	tran_netlink_destroy(tran_fp_datap);
+	tran_netlink_bio_destroy(tran_fp_datap);
+	if (tran_fp_datap->irq && g_tran_fp_req_irq_times == 1) {
+		free_irq(tran_fp_datap->irq,tran_fp_datap);
+		tran_fp_datap->irq_count = 0;
+		g_tran_fp_req_irq_times = 0;
+	}
+	input_unregister_device(tran_fp_datap->input);
+	tran_fp_datap->input = NULL;
+	tran_proc_deinit(tran_fp_datap);
+	sysfs_remove_group(&tran_fp_datap->miscdev.this_device->kobj, &tran_fp_attribute_group);
+	misc_deregister(&tran_fp_datap->miscdev);
+	sysfs_remove_group(fp_sys_kobj, &vendor_attr_group);
+	kobject_del(fp_sys_kobj);
+	devm_pinctrl_put(tran_fp_datap->tran_pinctrl);
+	tran_fp_datap->tran_pinctrl = NULL;
+#ifndef CONFIG_TRAN_FP_DRV_MODE_SPI
+	devm_clk_put(&tran_fp_datap->tran_fp_dev->dev, tran_fp_datap->clk);
+#endif
+	spin_lock_irq(&tran_fp_datap->spi_lock);
+	tran_fp_datap->tran_fp_dev = NULL;
+	spi_set_drvdata(spi, NULL);
+	spin_unlock_irq(&tran_fp_datap->spi_lock);
+	status = tran_fp_datap->power_onoff(tran_fp_datap, false);
+	if (status < 0)
+		TRAN_FP_ERROR("power off failed! err=%d\n", status);
+	status = tran_fp_get_power_val(tran_fp_datap, &power_val);
+	status = tran_fp_datap->power_init(tran_fp_datap, false);
+	if (status < 0)
+		TRAN_FP_ERROR("power deinit failed! err=%d", status);
+	/* prevent new opens */
+	if (tran_fp_datap->wqueue) {
+		destroy_workqueue(tran_fp_datap->wqueue);
+		tran_fp_datap->wqueue = NULL;
+	}
+#ifdef CONFIG_HAS_EARLYSUSPEND
+	if (tran_fp_datap->early_suspend.suspend) {
+		unregister_early_suspend(&tran_fp_datap->early_suspend);
+	}
+#else
+	fb_unregister_client(&tran_fp_datap->notifier);
+	//fb_unregister_client(&tran_fp_datap->notifier);
+#endif /* CONFIG_HAS_EARLYSUSPEND */
+#ifdef CONFIG_PM_SLEEP
+	wakeup_source_unregister(tran_fp_datap->tran_wakelock);
+#else
+	wake_lock_destroy(&tran_fp_datap->tran_wakelock);
+#endif
+	mutex_destroy(&tran_fp_datap->buf_lock);
+	mutex_destroy(&tran_fp_datap->release_lock);
+	mutex_lock(&device_list_lock);
+	list_del(&tran_fp_datap->device_entry);
+	clear_bit(MINOR(tran_fp_datap->devno), minors);
+	mutex_unlock(&device_list_lock);
+	//tran_fp_free_gpios(tran_fp_datap);
+
+	kfree(tran_fp_datap->tran_buffer);
+	tran_fp_datap->tran_buffer = NULL;
+	g_tran_fp_datap = NULL;
+	kfree(tran_fp_datap);
+	tran_fp_datap = NULL;
+	return 0;
+}
+
+#ifdef CONFIG_PM_SLEEP
+static int tran_fp_suspend(struct device *spi)
+{
+	//struct tran_fp_data *tran_fp_datap = dev_get_drvdata(spi);
+	//enable_irq_wake(tran_fp_datap->irq);
+	TRAN_FP_INFO(" entering ");
+	return 0;
+}
+
+static int tran_fp_resume(struct device *spi)
+{
+	//struct tran_fp_data  *tran_fp_datap = dev_get_drvdata(spi);
+	//disable_irq_wake(tran_fp_datap->irq);
+	TRAN_FP_INFO(" entering ");
+	return 0;
+}
+#endif
+
+static SIMPLE_DEV_PM_OPS(tran_fp_pm_ops, tran_fp_suspend, tran_fp_resume);
+
+#ifdef CONFIG_OF
+static const struct of_device_id tran_of_match[] = {
+	{.compatible = "tran_fp",},
+	{.compatible = "tran_fp_legacy",},
+	{.compatible = "tran,tran_fp",},
+	{.compatible = "silead,silead_fp",},
+	{},
+};
+MODULE_DEVICE_TABLE(of, tran_of_match);
+#endif
+
+static const struct spi_device_id tran_id_table[] = {
+	{.name = "tran_fp",},
+	{},
+};
+
+static struct spi_driver tran_fp_driver = {
+	.driver = {
+		.name =		"tran_fp",
+		.owner =	THIS_MODULE,
+		.pm 	= &tran_fp_pm_ops,
+#ifdef CONFIG_OF
+		.of_match_table = tran_of_match,
+#endif
+	},
+	.probe =		tran_fp_probe,
+	.remove =		tran_fp_remove,
+	.id_table = 	tran_id_table,
+};
+
+
+
+module_spi_driver(tran_fp_driver);
+
+MODULE_DESCRIPTION("User mode SPI device interface");
+MODULE_LICENSE("GPL");
