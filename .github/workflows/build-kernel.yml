@@ -2715,6 +2715,26 @@ jobs:
               print(f"[OK] FTS_GESTURE_EN default on: {path}")
           PY
 
+      - name: Restrict mediatek dtb list to mt6765 (ROM builds build all dtbs)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # Donor TCL tree only lists auto2712 TV-box dtbs, whose dtsi the
+          # newer dtc in ROM builds rejects (duplicate labels). Our X669C
+          # only needs mt6765.dtb; restrict the list to it. Kernel CI builds
+          # Image only, so this is inert there but required for ROM dtbs.
+          p = Path("kernel/arch/arm64/boot/dts/mediatek/Makefile")
+          t = p.read_text()
+          old1 = "dtb-$(CONFIG_ARCH_MEDIATEK) += auto2712p1v1-ivi-boot.dtb"
+          old2 = "dtb-$(CONFIG_ARCH_MEDIATEK) += auto2712p1v1-ivi-nand-boot.dtb"
+          assert t.count(old1) == 1 and t.count(old2) == 1, (t.count(old1), t.count(old2))
+          t = t.replace(old1, "dtb-$(CONFIG_ARCH_MEDIATEK) += mt6765.dtb")
+          t = t.replace(old2 + "\n", "")
+          p.write_text(t)
+          print("[OK] mediatek dtb list restricted to mt6765.dtb")
+          PY
+
       - name: Configure kernel (boratf_defconfig + x669c.fragment)
         run: |
           cd kernel
