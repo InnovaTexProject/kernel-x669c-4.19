@@ -1,6 +1,6 @@
 # InnovaTex X669C (Infinix HOT 30i, MT6765 Helio G37)
 # Linux 4.19.325 LTS (CIP SLTS v4.19-st20) + Trustonic TEE 500 + KernelSU-Next + Kali NetHunter + Performance Suite
-CONFIG_LOCALVERSION="-InnovaTexProject-X669C-KSUN-NH"
+CONFIG_LOCALVERSION="-00599-ga938e9a36ffb-dirty"
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_IKCONFIG=y
 CONFIG_IKCONFIG_PROC=y
@@ -224,10 +224,10 @@ CONFIG_CRYPTO_LZ4=y
 CONFIG_CRYPTO_ZSTD=y
 CONFIG_ZSTD_COMPRESS=y
 CONFIG_ZSTD_DECOMPRESS=y
-# InnovaTex: SELinux bootparam toggleable at runtime (default permissive
-# for ROM bringup. Flip anytime with: su -c setenforce 1|0 (getenforce to check).
+# InnovaTex: SELinux bootparam toggleable at runtime (default enforcing,
+# flip anytime with: su -c setenforce 0|1 (getenforce to check).
 CONFIG_SECURITY_SELINUX_BOOTPARAM=y
-CONFIG_SECURITY_SELINUX_BOOTPARAM_VALUE=0
+CONFIG_SECURITY_SELINUX_BOOTPARAM_VALUE=1
 CONFIG_EXT4_FS=y
 CONFIG_EXT4_FS_SECURITY=y
 CONFIG_EXT4_ENCRYPTION=y
