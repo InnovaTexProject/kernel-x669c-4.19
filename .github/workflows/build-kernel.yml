@@ -2107,16 +2107,20 @@ jobs:
           tcpc_ev_path.write_text(tcpc_ev)
           print("[OK] Disabled hardcoded CONFIG_USB_PD_WAIT_BC12 + hardened tcpci_core & power_supply_get_property")
 
-          # 3l. Clean branding in both linux_banner & /proc/version: "(InnovaTexProject)" without '@'
+          # 3l. Clean branding in both linux_banner & /proc/version: "(InnovaTexProject@x669c)"
+          # Must keep the '@' inside the compile-by parens: AOSP ROM builds run
+          # extract_kernel.py (checkvintf kernel_configs/kernel_version) whose
+          # LINUX_BANNER_REGEX requires "(.*@.*)". Without '@' that step fails
+          # with "Cannot extract kernel release" (build35, 2026-12-11).
           ver_path = Path("kernel/init/version.c")
           ver = ver_path.read_text()
           old_b1 = '" (" LINUX_COMPILE_BY "@"\n\tLINUX_COMPILE_HOST ") ("'
           old_b2 = '" (" LINUX_COMPILE_BY "@" LINUX_COMPILE_HOST ")"'
           assert old_b1 in ver and old_b2 in ver, "init/version.c banner anchors not found"
-          ver = ver.replace(old_b1, '" (InnovaTexProject) ("', 1)
-          ver = ver.replace(old_b2, '" (InnovaTexProject)"', 1)
+          ver = ver.replace(old_b1, '" (InnovaTexProject@x669c) ("', 1)
+          ver = ver.replace(old_b2, '" (InnovaTexProject@x669c)"', 1)
           ver_path.write_text(ver)
-          print("[OK] Set linux_banner & /proc/version branding to (InnovaTexProject)")
+          print("[OK] Set linux_banner & /proc/version branding to (InnovaTexProject@x669c)")
 
           # 4. Fix Clang 18 -Werror,-Wstrict-prototypes in mtk-auddrv-afe.c
           afe_path = Path("kernel/sound/soc/mediatek/common_int/mtk-auddrv-afe.c")
