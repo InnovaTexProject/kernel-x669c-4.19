@@ -2406,7 +2406,7 @@ jobs:
       - name: Integrate KernelSU-Next (legacy branch for 4.19 non-GKI)
         run: |
           cd kernel
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/legacy/kernel/setup.sh" | bash -s legacy
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a/kernel/setup.sh" | bash -s e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
           python3 - << 'PY'
           from pathlib import Path
           # Resolve built-in arm64 sys_call_table directly when CONFIG_KALLSYMS_ALL=n
