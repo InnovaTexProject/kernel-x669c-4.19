@@ -247,3 +247,10 @@ CONFIG_MTK_LENS_DW9718AF_SUPPORT=y
 CONFIG_MTK_LENS_DW9718SAF_SUPPORT=y
 CONFIG_MTK_LENS_DW9814AF_SUPPORT=y
 CONFIG_MTK_LENS_FP5510E2AF_SUPPORT=y
+
+# === eMMC host builtin (first-stage init must mount userdata without modules) ===
+# Stock/boratf defconfig has these as =m; crDroid A17 first-stage has no
+# vendor_boot ramdisk module loading for them, so slot B hung at logo
+# (2026-12-12 boot test). Builtin = kernel can reach eMMC by itself.
+CONFIG_MMC_SDHCI=y
+CONFIG_MMC_SDHCI_PLTFM=y
