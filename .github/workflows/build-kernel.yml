@@ -2938,12 +2938,10 @@ jobs:
           cd kernel
           cp out/.config /tmp/x669c_effective.config
           rm -rf out
-          mkdir -p out
-          cp /tmp/x669c_effective.config out/.config
-          COMMON_FLAGS="ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
-          make $COMMON_FLAGS savedefconfig
-          cp out/defconfig arch/arm64/configs/x669c_defconfig
-          rm -rf out .git
+          # Full effective config as the defconfig seed. A minimal savedefconfig
+          # makes ROM kernel builds stop on interactive syncconfig prompts.
+          cp /tmp/x669c_effective.config arch/arm64/configs/x669c_defconfig
+          rm -rf .git
           cd ..
           cat > kernel/X669C-README.md <<'EOF'
           # InnovaTex X669C kernel source (full tree, ready to build)
