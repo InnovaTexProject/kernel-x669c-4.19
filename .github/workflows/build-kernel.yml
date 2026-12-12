@@ -2686,6 +2686,10 @@ jobs:
                   "kernel/drivers/input/touchscreen/FT3518/focaltech_gesture.c",
                   "\tcase GESTURE_DOUBLECLICK:\n\t\tgesture = KEY_GESTURE_U;",
               ),
+              (
+                  "kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_gesture.c",
+                  "    case GESTURE_DOUBLECLICK:\n        gesture = KEY_GESTURE_U;",
+              ),
           ]
           for path, old in targets:
               p = Path(path)
@@ -2696,6 +2700,35 @@ jobs:
               p.write_text(t.replace(old, new, 1))
               print(f"[OK] Patched DT2W double-tap to KEY_POWER: {path}")
           PY
+
+      - name: Register FT8057 gesture keys before input_register_device (AOSP evdev)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # The actually-compiled FT8057 driver (CONFIG_TOUCHSCREEN_FT8057)
+          # registers its gesture keys in fts_gesture_init(), which runs AFTER
+          # input_register_device(). evdev therefore never advertises KEY_U
+          # & friends (verified in /proc/bus/input/devices on device: KEY_POWER
+          # present, KEY_U absent), and the input core drops gesture keys.
+          # Register them at the BTN_TOUCH site, before registration, so pure
+          # AOSP/GSI InputReader sees the full gesture capability set.
+          p = Path("kernel/drivers/input/touchscreen/mediatek/Focaltech_Touch_FT8057/focaltech_core.c")
+          t = p.read_text()
+          old = "__set_bit(BTN_TOUCH, input_dev->keybit);"
+          assert t.count(old) == 1, f"FT8057 core anchor count={t.count(old)}"
+          if "__set_bit(KEY_U, input_dev->keybit)" not in t:
+              keys = ["KEY_U", "KEY_UP", "KEY_DOWN", "KEY_LEFT", "KEY_RIGHT",
+                      "KEY_O", "KEY_E", "KEY_M", "KEY_L", "KEY_W", "KEY_S",
+                      "KEY_V", "KEY_Z", "KEY_C", "KEY_POWER"]
+              add = "\n".join(f"    __set_bit({k}, input_dev->keybit);" for k in keys)
+              t = t.replace(old, old + "\n" + add, 1)
+              p.write_text(t)
+              print("[OK] FT8057 gesture keys registered pre-register")
+          else:
+              print("[OK] FT8057 gesture keys already registered pre-register")
+          PY
+
 
       - name: Default-enable FT8057 gesture support in focaltech_config.h
         run: |
