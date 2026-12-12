@@ -2991,6 +2991,29 @@ jobs:
           Zip AnyKernel3 siap flash diterbitkan di GitHub Releases repo
           InnovaTexProject/kernel-x669c-4.19, bukan di branch ini.
           Peringatan: hanya untuk X669C. Backup boot stock sebelum flash.
+          ## Catatan handoff untuk developer & tester
+          - Kernel ini terbukti boot di stock XOS dan OrangeFox recovery
+            (seri b62 ujicoba boot pertama, b66 = rilis CI terakhir).
+            Banner kernel memakai format user@host
+            "(InnovaTexProject@x669c)": build ROM (extract_kernel.py di
+            AOSP) mewajibkan pola itu, jangan diubah ke format lain.
+          - DTB yang dipakai unit ini hanya mt6765.dtb (stock 120663
+            byte). Daftar dtb donor dibatasi ke mt6765 sejak b64.
+          - Partisi boot_a/boot_b masing-masing 32 MiB persis. Header
+            boot.img untuk slot Android 12 memakai OS 12.0.0 dan patch
+            level 2025-01 mengikuti stock. Jaga Image.gz tetap muat.
+          - CONFIG_KALLSYMS_ALL sengaja tidak aktif di defconfig
+            (hemat ruang boot 32 MiB); aktifkan hanya untuk uji KPM.
+          - Status ROM saat handoff: installer ZIP recovery crDroid A12
+            berhasil memasang semua partisi, tetapi boot pertama masih
+            loop logo (belum terbukti penyebabnya). crDroid A13/A17
+            berhenti di tahap ramdisk/init tanpa kernel panic tercatat.
+            Di sinilah pekerjaan developer baru dimulai; tester
+            (pemilik unit) melakukan flash dan boot-test dari OrangeFox.
+          - Hati-hati LP metadata: operasi fastbootd menaikkan metadata
+            super ke versi 10.2 (virtual_ab), yang membuat OrangeFox
+            berbasis Android 12 gagal mount partisi logis. Backup super
+            metadata 10.0 stock tersedia di perangkat tester.
           ## English
           Device: Infinix HOT 30i (X669C, MT6765 Helio G37).
           Base: Linux 4.19.325 LTS (CIP SLTS v4.19-st20) on donor
@@ -3014,6 +3037,31 @@ jobs:
           Flashable AnyKernel3 zips are published in GitHub Releases of
           InnovaTexProject/kernel-x669c-4.19, not on this branch.
           Warning: X669C only. Back up your stock boot image before flashing.
+          ## Handoff notes for the new developer & tester
+          - This kernel is proven to boot on stock XOS and in OrangeFox
+            recovery (b62 first boot-proven, b66 latest CI release).
+            The kernel banner uses user@host format
+            "(InnovaTexProject@x669c)": AOSP ROM builds
+            (extract_kernel.py) require that exact pattern.
+          - The only DTB for this device is mt6765.dtb (stock
+            120663 bytes); the donor DTB list was restricted to
+            mt6765 in b64.
+          - boot_a/boot_b are exactly 32 MiB each. Android 12 slot
+            boot.img headers use OS 12.0.0 and patch level 2025-01
+            following stock. Keep Image.gz fitting the partition.
+          - CONFIG_KALLSYMS_ALL is intentionally off in the defconfig
+            (32 MiB boot space); enable only for KPM experiments.
+          - ROM status at handoff: the crDroid A12 recovery ZIP
+            installs all partitions cleanly, but first boot still
+            loops at the logo (root cause not yet proven). crDroid
+            A13/A17 stop at ramdisk/init with no recorded kernel
+            panic. This is where the new developer takes over; the
+            tester (device owner) flashes and boot-tests from OrangeFox.
+          - LP metadata caution: fastbootd operations raise super
+            metadata to version 10.2 (virtual_ab), after which the
+            Android-12-based OrangeFox fails to mount logical
+            partitions. A stock metadata 10.0 super backup exists on
+            the tester's device.
           EOF
           cat > kernel/build_kernel.sh <<'EOF'
           #!/usr/bin/env bash
@@ -3023,15 +3071,15 @@ jobs:
           export KBUILD_BUILD_HOST=InnovaTexProject
           COMMON_FLAGS="ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
           make $COMMON_FLAGS x669c_defconfig
-          make -j"$(nproc)" $COMMON_FLAGS Image.gz Image
-          ls -lh out/arch/arm64/boot/Image.gz
+          make -j"$(nproc)" $COMMON_FLAGS Image.gz Image dtbs
+          ls -lh out/arch/arm64/boot/Image.gz out/arch/arm64/boot/dts/mediatek/mt6765.dtb
           EOF
           chmod +x kernel/build_kernel.sh
           rm -rf export-src && mkdir export-src && cd export-src
           git init -b x669c-source
           git config user.name "InnovaTexProject CI"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          rsync -a --exclude='.git' ../kernel/ ./
+          rsync -a --exclude='.git' --exclude='out' --exclude='.config' --exclude='*.diff' --exclude='*.orig' --exclude='*.rej' --exclude='*.bak' --exclude='*~' ../kernel/ ./
           git add -A -f
           git commit -m "X669C 4.19.325 full source tree, build #${{ github.run_number }}" -m "Squashed CI export: donor anoraktrend/android_kernel_tcl_boratf (lineage-24.0) with all InnovaTex X669C patches applied + KernelSU-Next legacy + x669c_defconfig + build_kernel.sh. Regenerated on every successful build of InnovaTexProject/kernel-x669c-4.19 main."
           git remote add origin "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git"
