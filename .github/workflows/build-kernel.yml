@@ -2752,6 +2752,33 @@ jobs:
               print(f"[OK] FTS_GESTURE_EN default on: {path}")
           PY
 
+      - name: Disable kernel default trigger for blue front LED (no charging LED in suspend)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # Stock DTB gives the blue front LED a battery-charging default
+          # trigger, so the kernel lights it whenever charging - including
+          # screen-off deep sleep, where no userspace daemon can run to
+          # clear it. Force default_trigger=NULL for the blue LED in the
+          # MT6357 driver; the lights HAL still drives it via brightness
+          # (notifications), but the kernel charging trigger never fires.
+          p = Path("kernel/drivers/misc/mediatek/leds/leds-mt6357.c")
+          t = p.read_text()
+          old = '''led->l_info.cdev.default_trigger = of_get_property(np,'''
+          assert t.count(old) == 1, f"mt6357 led anchor count={t.count(old)}"
+          if "InnovaTex front LED" not in t:
+              anchor_line = "\t\tNULL);"
+              assert t.count(anchor_line) == 1, f"mt6357 led NULL anchor count={t.count(anchor_line)}"
+              add = anchor_line + "\n\t/* InnovaTex front LED: no kernel battery-charging trigger */\n\tif (led->l_info.cdev.name && !strcmp(led->l_info.cdev.name, \"blue\"))\n\t\tled->l_info.cdev.default_trigger = NULL;"
+              t = t.replace(anchor_line, add, 1)
+              p.write_text(t)
+              print("[OK] blue front LED default trigger disabled")
+          else:
+              print("[OK] blue front LED default trigger already disabled")
+          PY
+
+
       - name: Restrict mediatek dtb list to mt6765 (ROM builds build all dtbs)
         run: |
           python3 - <<'PY'
