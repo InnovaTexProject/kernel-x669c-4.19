@@ -2826,7 +2826,6 @@ jobs:
 
       - name: Export full patched source tree to x669c-source branch
         if: github.ref == 'refs/heads/main'
-        if: success()
         run: |
           set -euo pipefail
           cd kernel
