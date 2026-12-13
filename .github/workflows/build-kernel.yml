@@ -2425,37 +2425,45 @@ jobs:
           print(f"[OK] pgtable include 4.19 shim applied to {fixed} files")
           PY2
           python3 - << 'PY3'
+          import re
           from pathlib import Path
-          # Kompatibilitas 4.19: strncpy_from_user_nofault belum ada (baru 5.8+).
+          # Kompatibilitas 4.19: strncpy_from_user_nofault belum ada (baru 5.8+),
+          # copy_from_user_nofault juga tidak dideklarasikan untuk dipakai di sini.
           f = Path("KernelSU-Next/kernel/feature/sucompat.c")
           t = f.read_text()
-          if "ksu_strncpy_from_user_nofault" not in t:
-              helper = (
-                  "static long ksu_strncpy_from_user_nofault(char *dst, const void __user *src, long count)\n"
-                  "{\n"
-                  "\tlong i;\n"
-                  "\tif (count <= 0)\n"
-                  "\t\treturn 0;\n"
-                  "\tfor (i = 0; i < count; i++) {\n"
-                  "\t\tif (copy_from_user_nofault(dst + i, src + i, 1))\n"
-                  "\t\t\treturn i ? i : -EFAULT;\n"
-                  "\t\tif (dst[i] == 0)\n"
-                  "\t\t\treturn i;\n"
-                  "\t}\n"
-                  "\tdst[count - 1] = 0;\n"
-                  "\treturn count - 1;\n"
-                  "}\n\n"
-              )
-              lines = t.splitlines(keepends=True)
-              last = max(i for i, l in enumerate(lines) if l.startswith("#include"))
-              lines.insert(last + 1, "\n" + helper)
-              t = "".join(lines)
-              t = t.replace("strncpy_from_user_nofault(", "ksu_strncpy_from_user_nofault(")
-              t = t.replace("ksu_ksu_strncpy_from_user_nofault(", "ksu_strncpy_from_user_nofault(")
-              f.write_text(t)
-              print("[OK] strncpy_from_user_nofault 4.19 shim injected")
-          else:
-              print("[OK] strncpy_from_user_nofault shim already present")
+          t = re.sub(r"static long ksu_strncpy_from_user_nofault\(.*?\n\}\n\n", "", t, flags=re.S)
+          t = t.replace("ksu_ksu_strncpy_from_user_nofault(", "ksu_strncpy_from_user_nofault(")
+          t = t.replace("strncpy_from_user_nofault(", "ksu_strncpy_from_user_nofault(")
+          helper = (
+              "static long ksu_strncpy_from_user_nofault(char *dst, const void __user *src, long count)\n"
+              "{\n"
+              "\tlong i = 0;\n"
+              "\tif (count <= 0)\n"
+              "\t\treturn 0;\n"
+              "\tpagefault_disable();\n"
+              "\tfor (; i < count; i++) {\n"
+              "\t\tchar c;\n"
+              "\t\tif (__get_user(c, (const char __user *)src + i)) {\n"
+              "\t\t\ti = i ? i : -EFAULT;\n"
+              "\t\t\tbreak;\n"
+              "\t\t}\n"
+              "\t\tdst[i] = c;\n"
+              "\t\tif (!c)\n"
+              "\t\t\tbreak;\n"
+              "\t}\n"
+              "\tpagefault_enable();\n"
+              "\tif (i == count) {\n"
+              "\t\tdst[count - 1] = 0;\n"
+              "\t\ti = count - 1;\n"
+              "\t}\n"
+              "\treturn i;\n"
+              "}\n\n"
+          )
+          lines = t.splitlines(keepends=True)
+          last = max(i for i, l in enumerate(lines) if l.startswith("#include"))
+          lines.insert(last + 1, "\n" + helper)
+          f.write_text("".join(lines))
+          print("[OK] strncpy_from_user_nofault 4.19 shim (__get_user nofault) applied")
           PY3
           ls -la drivers/kernelsu
           grep -n kernelsu drivers/Makefile drivers/Kconfig
