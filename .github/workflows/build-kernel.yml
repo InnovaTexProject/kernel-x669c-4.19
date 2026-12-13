@@ -2411,6 +2411,19 @@ jobs:
         run: |
           cd kernel
           curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/8d5f83e6ec4edc1315d84340afe5c34d801cf0f6/kernel/setup.sh" | bash -s 8d5f83e6ec4edc1315d84340afe5c34d801cf0f6
+          python3 - << 'PY2'
+          from pathlib import Path
+          # Kompatibilitas 4.19: linux/pgtable.h belum ada (baru 5.8+), pakai asm/pgtable.h
+          fixed = 0
+          for f in Path("KernelSU-Next/kernel").rglob("*"):
+              if f.suffix not in (".c", ".h") or not f.is_file():
+                  continue
+              t = f.read_text(errors="ignore")
+              if "linux/pgtable.h" in t:
+                  f.write_text(t.replace("#include <linux/pgtable.h>", "#include <asm/pgtable.h>"))
+                  fixed += 1
+          print(f"[OK] pgtable include 4.19 shim applied to {fixed} files")
+          PY2
           ls -la drivers/kernelsu
           grep -n kernelsu drivers/Makefile drivers/Kconfig
 
