@@ -2407,201 +2407,10 @@ jobs:
           print("[OK] Backported path_umount() for KernelSU-Next")
           PY
 
-      - name: Integrate KernelSU-Next (legacy branch for 4.19 non-GKI)
+      - name: Integrate KernelSU-Next (dev branch, kprobe hook)
         run: |
           cd kernel
-          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a/kernel/setup.sh" | bash -s e5f5ec998de88b9fc43c62cff8f7ae12d3f4800a
-          python3 - << 'PY'
-          from pathlib import Path
-          # Resolve built-in arm64 sys_call_table directly when CONFIG_KALLSYMS_ALL=n
-          sth_path = Path("drivers/kernelsu/hook/syscall_table_hook.c")
-          sth = sth_path.read_text()
-          anchor = (
-              "\tksu_sth_syscall_table =\n"
-              "\t\t(ksu_syscall_fn_t *)ksu_resolve_symbol_for_functable_hook(\n"
-              '\t\t\t"sys_call_table");'
-          )
-          patch = (
-              anchor + "\n"
-              "#ifdef CONFIG_ARM64\n"
-              "\tif (!ksu_sth_syscall_table)\n"
-              "\t\tksu_sth_syscall_table = (ksu_syscall_fn_t *)sys_call_table;\n"
-              "#endif"
-          )
-          assert anchor in sth, "syscall_table_hook.c anchor not found"
-          sth = sth.replace(anchor, patch, 1)
-          sth_path.write_text(sth)
-          print("[OK] Patched KernelSU-Next syscall_table_hook.c with direct arm64 sys_call_table fallback")
-
-          # Official KernelSU-Next legacy CONFIG_KSU_MANUAL_HOOK=y — ALL 6 hooks:
-          # 1. kernel/reboot.c (supercall fd handshake for Manager v3.4.2)
-          rb_path = Path("kernel/reboot.c")
-          rb = rb_path.read_text()
-          rb_anchor = (
-              "SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,\n"
-              "\t\tvoid __user *, arg)\n"
-              "{\n"
-              "\tstruct pid_namespace *pid_ns = task_active_pid_ns(current);\n"
-              "\tchar buffer[256];\n"
-              "\tint ret = 0;"
-          )
-          rb_patch = (
-              "#ifdef CONFIG_KSU\n"
-              "extern int ksu_handle_sys_reboot(int magic1, int magic2, unsigned int cmd,\n"
-              "\t\t\t\t void __user **arg);\n"
-              "#endif\n"
-              + rb_anchor + "\n\n"
-              "#ifdef CONFIG_KSU\n"
-              "\tksu_handle_sys_reboot(magic1, magic2, cmd, &arg);\n"
-              "#endif"
-          )
-          assert rb_anchor in rb, "kernel/reboot.c SYSCALL_DEFINE4(reboot) anchor not found"
-          rb = rb.replace(rb_anchor, rb_patch, 1)
-          rb_path.write_text(rb)
-
-          # 2. fs/exec.c (ksud on_post_fs_data + track_throne + sucompat execveat)
-          ex_path = Path("fs/exec.c")
-          ex = ex_path.read_text()
-          ex_anchor = (
-              "static int do_execveat_common(int fd, struct filename *filename,\n"
-              "\t\t\t      struct user_arg_ptr argv,\n"
-              "\t\t\t      struct user_arg_ptr envp,\n"
-              "\t\t\t      int flags)\n"
-              "{\n"
-              "\treturn __do_execve_file(fd, filename, argv, envp, flags, NULL);\n"
-              "}"
-          )
-          ex_patch = (
-              "#ifdef CONFIG_KSU\n"
-              "extern bool ksu_execveat_hook __read_mostly;\n"
-              "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr, void *argv,\n"
-              "\t\t\t       void *envp, int *flags);\n"
-              "extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,\n"
-              "\t\t\t\t\tvoid *argv, void *envp, int *flags);\n"
-              "#endif\n"
-              "static int do_execveat_common(int fd, struct filename *filename,\n"
-              "\t\t\t      struct user_arg_ptr argv,\n"
-              "\t\t\t      struct user_arg_ptr envp,\n"
-              "\t\t\t      int flags)\n"
-              "{\n"
-              "#ifdef CONFIG_KSU\n"
-              "\tif (unlikely(ksu_execveat_hook))\n"
-              "\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);\n"
-              "\telse\n"
-              "\t\tksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);\n"
-              "#endif\n"
-              "\treturn __do_execve_file(fd, filename, argv, envp, flags, NULL);\n"
-              "}"
-          )
-          assert ex_anchor in ex, "fs/exec.c do_execveat_common anchor not found"
-          ex = ex.replace(ex_anchor, ex_patch, 1)
-          ex_path.write_text(ex)
-
-          # 3. fs/read_write.c (init.rc injection for ksud post-fs-data)
-          rw_path = Path("fs/read_write.c")
-          rw = rw_path.read_text()
-          rw_anchor = (
-              "ssize_t vfs_read(struct file *file, char __user *buf, size_t count, loff_t *pos)\n"
-              "{\n"
-              "\tssize_t ret;"
-          )
-          rw_patch = (
-              "#ifdef CONFIG_KSU\n"
-              "extern bool ksu_vfs_read_hook __read_mostly;\n"
-              "extern int ksu_handle_vfs_read(struct file **file_ptr, char __user **buf_ptr,\n"
-              "\t\t\t       size_t *count_ptr, loff_t **pos);\n"
-              "#endif\n"
-              + rw_anchor + "\n\n"
-              "#ifdef CONFIG_KSU\n"
-              "\tif (unlikely(ksu_vfs_read_hook))\n"
-              "\t\tksu_handle_vfs_read(&file, &buf, &count, &pos);\n"
-              "#endif"
-          )
-          assert rw_anchor in rw, "fs/read_write.c vfs_read anchor not found"
-          rw = rw.replace(rw_anchor, rw_patch, 1)
-          rw_path.write_text(rw)
-
-          # 4. fs/open.c (sucompat faccessat)
-          op_path = Path("fs/open.c")
-          op = op_path.read_text()
-          op_anchor = (
-              "long do_faccessat(int dfd, const char __user *filename, int mode)\n"
-              "{\n"
-              "\tconst struct cred *old_cred;\n"
-              "\tstruct cred *override_cred;\n"
-              "\tstruct path path;\n"
-              "\tstruct inode *inode;\n"
-              "\tstruct vfsmount *mnt;\n"
-              "\tint res;\n"
-              "\tunsigned int lookup_flags = LOOKUP_FOLLOW;"
-          )
-          op_patch = (
-              "#ifdef CONFIG_KSU\n"
-              "extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,\n"
-              "\t\t\t\tint *mode, int *flags);\n"
-              "#endif\n"
-              + op_anchor + "\n\n"
-              "#ifdef CONFIG_KSU\n"
-              "\tksu_handle_faccessat(&dfd, &filename, &mode, NULL);\n"
-              "#endif"
-          )
-          assert op_anchor in op, "fs/open.c do_faccessat anchor not found"
-          op = op.replace(op_anchor, op_patch, 1)
-          op_path.write_text(op)
-
-          # 5. fs/stat.c (sucompat vfs_statx)
-          st_path = Path("fs/stat.c")
-          st = st_path.read_text()
-          st_anchor = (
-              "int vfs_statx(int dfd, const char __user *filename, int flags,\n"
-              "\t      struct kstat *stat, u32 request_mask)\n"
-              "{\n"
-              "\tstruct path path;\n"
-              "\tint error = -EINVAL;\n"
-              "\tunsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;"
-          )
-          st_patch = (
-              "#ifdef CONFIG_KSU\n"
-              "extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);\n"
-              "#endif\n"
-              + st_anchor + "\n\n"
-              "#ifdef CONFIG_KSU\n"
-              "\tksu_handle_stat(&dfd, &filename, &flags);\n"
-              "#endif"
-          )
-          assert st_anchor in st, "fs/stat.c vfs_statx anchor not found"
-          st = st.replace(st_anchor, st_patch, 1)
-          st_path.write_text(st)
-
-          # 6. drivers/input/input.c (Vol-Down safemode hook)
-          in_path = Path("drivers/input/input.c")
-          inp = in_path.read_text()
-          in_anchor = (
-              "static void input_handle_event(struct input_dev *dev,\n"
-              "\t\t\t       unsigned int type, unsigned int code, int value)\n"
-              "{\n"
-              "\tint disposition = input_get_disposition(dev, type, code, &value);"
-          )
-          in_patch = (
-              "#ifdef CONFIG_KSU\n"
-              "extern bool ksu_input_hook __read_mostly;\n"
-              "extern int ksu_handle_input_handle_event(unsigned int *type, unsigned int *code,\n"
-              "\t\t\t\t\t int *value);\n"
-              "#endif\n"
-              "static void input_handle_event(struct input_dev *dev,\n"
-              "\t\t\t       unsigned int type, unsigned int code, int value)\n"
-              "{\n"
-              "#ifdef CONFIG_KSU\n"
-              "\tif (unlikely(ksu_input_hook))\n"
-              "\t\tksu_handle_input_handle_event(&type, &code, &value);\n"
-              "#endif\n"
-              "\tint disposition = input_get_disposition(dev, type, code, &value);"
-          )
-          assert in_anchor in inp, "drivers/input/input.c input_handle_event anchor not found"
-          inp = inp.replace(in_anchor, in_patch, 1)
-          in_path.write_text(inp)
-          print("[OK] Wired all 6 official KernelSU-Next CONFIG_KSU_MANUAL_HOOK hooks")
-          PY
+          curl -LSs "https://raw.githubusercontent.com/KernelSU-Next/KernelSU-Next/8d5f83e6ec4edc1315d84340afe5c34d801cf0f6/kernel/setup.sh" | bash -s 8d5f83e6ec4edc1315d84340afe5c34d801cf0f6
           ls -la drivers/kernelsu
           grep -n kernelsu drivers/Makefile drivers/Kconfig
 
@@ -2806,6 +2615,7 @@ jobs:
           COMMON_FLAGS="ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
           make $COMMON_FLAGS boratf_defconfig
           scripts/kconfig/merge_config.sh -m -O out out/.config ../configs/x669c.fragment
+          echo "CONFIG_KPROBES=y" >> out/.config
           make $COMMON_FLAGS olddefconfig
           echo "=== Key Active Config Verification ==="
           grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_PSTORE|CONFIG_TRUSTONIC_TEE_SUPPORT|CONFIG_TRUSTONIC_TEE_VERSION|CONFIG_MTK_TEE_GP_SUPPORT|CONFIG_MICROTRUST_TEE_SUPPORT|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_MTK_HIGH_FRAME_RATE|CONFIG_TOUCHSCREEN_FT8057|CONFIG_MTK_CHARGER|CONFIG_CHARGER_BQ24158_V1|CONFIG_TCPC_RT1711H|CONFIG_TCPC_WUSB3801|CONFIG_USB_POWER_DELIVERY|CONFIG_TCT_PROJECT_BORATF|CONFIG_TCT_DEVICEINFO|CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_ATH9K_HTC|CONFIG_RTL8187|CONFIG_MT7601U|CONFIG_USB_CONFIGFS_F_HID|CONFIG_BT_HCIBTUSB|CONFIG_USB_SERIAL_CH341|CONFIG_SYSVIPC|CONFIG_NET_SCH_FQ_CODEL|CONFIG_DEFAULT_BBR|CONFIG_CRYPTO_ZSTD|CONFIG_MTK_GPU_VERSION|CONFIG_MTK_MD1_SUPPORT)=' out/.config
@@ -2853,7 +2663,6 @@ jobs:
               b"mtk_charger",
               b"rt2870.bin",
               b"kernelsu",
-              b"sys_reboot: ksu_set_manager_appid",
               b"rt2800usb",
           ]
           forbidden = [
@@ -3016,6 +2825,7 @@ jobs:
             dist/x669c-4.19.325.config
 
       - name: Export full patched source tree to x669c-source branch
+        if: github.ref == 'refs/heads/main'
         if: success()
         run: |
           set -euo pipefail
