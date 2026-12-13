@@ -2808,9 +2808,29 @@ jobs:
           scripts/kconfig/merge_config.sh -m -O out out/.config ../configs/x669c.fragment
           # b71: izinkan modul vendor stok (memfusion, fpsgo, met, mm_defrag)
           # dimuat walaupun dibangun untuk 4.19.191 dengan modversions.
-          scripts/config --file out/.config -d MODVERSIONS
           scripts/config --file out/.config -e MODULE_FORCE_LOAD
           make $COMMON_FLAGS olddefconfig
+          # b71: MODVERSIONS harus mati supaya cek CRC simbol dilewati.
+          # Kalau ada Kconfig yang "select MODVERSIONS", netralkan dulu.
+          python3 - << 'PYCFG'
+          from pathlib import Path
+          hit = 0
+          for f in Path(".").rglob("Kconfig*"):
+              try:
+                  t = f.read_text(errors="ignore")
+              except Exception:
+                  continue
+              if "select MODVERSIONS" in t:
+                  f.write_text(t.replace("select MODVERSIONS", "# select MODVERSIONS (disabled by InnovaTex b71)"))
+                  hit += 1
+          print(f"[OK] select MODVERSIONS dinetralkan di {hit} Kconfig")
+          PYCFG
+          scripts/config --file out/.config -d MODVERSIONS
+          make $COMMON_FLAGS olddefconfig
+          if grep -q "^CONFIG_MODVERSIONS=y" out/.config; then
+            echo "[FAIL] MODVERSIONS masih y, build dibatalkan"; exit 1
+          fi
+          echo "[OK] MODVERSIONS mati, FORCE_LOAD=$(grep -c '^CONFIG_MODULE_FORCE_LOAD=y' out/.config)"
           echo "=== Key Active Config Verification ==="
           grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_PSTORE|CONFIG_TRUSTONIC_TEE_SUPPORT|CONFIG_TRUSTONIC_TEE_VERSION|CONFIG_MTK_TEE_GP_SUPPORT|CONFIG_MICROTRUST_TEE_SUPPORT|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_MTK_HIGH_FRAME_RATE|CONFIG_TOUCHSCREEN_FT8057|CONFIG_MTK_CHARGER|CONFIG_CHARGER_BQ24158_V1|CONFIG_TCPC_RT1711H|CONFIG_TCPC_WUSB3801|CONFIG_USB_POWER_DELIVERY|CONFIG_TCT_PROJECT_BORATF|CONFIG_TCT_DEVICEINFO|CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_ATH9K_HTC|CONFIG_RTL8187|CONFIG_MT7601U|CONFIG_USB_CONFIGFS_F_HID|CONFIG_BT_HCIBTUSB|CONFIG_USB_SERIAL_CH341|CONFIG_SYSVIPC|CONFIG_NET_SCH_FQ_CODEL|CONFIG_DEFAULT_BBR|CONFIG_CRYPTO_ZSTD|CONFIG_MTK_GPU_VERSION|CONFIG_MTK_MD1_SUPPORT)=' out/.config
 
