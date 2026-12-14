@@ -2986,7 +2986,7 @@ jobs:
                       out.append('ro.build.type=user')
                   else:
                       out.append(line)
-              for key in KEYS - found:
+              for key in set(KEYS) - found:
                   out.append(f'{key}={FP}')
               p.write_text('\n'.join(out) + '\n')
           patch('prop.default')
