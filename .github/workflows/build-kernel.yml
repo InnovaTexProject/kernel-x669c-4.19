@@ -2605,6 +2605,39 @@ jobs:
           ls -la drivers/kernelsu
           grep -n kernelsu drivers/Makefile drivers/Kconfig
 
+      - name: Fix front LED polarity (stok XOS, brightness 0 = off)
+        run: |
+          python3 - <<'PYLED'
+          from pathlib import Path
+          p = Path("kernel/drivers/misc/mediatek/leds/leds-mt6357.c")
+          t = p.read_text()
+          old = (
+              "\t/* X669C CONFIG_TRAN_LED_ISINK_REVERT: active-low front LED polarity */\n"
+              "\tif (brightness) {\n"
+              "\t\tret = mt6357_led_hw_off(cdev);\n"
+              "\t\tif (ret < 0)\n"
+              "\t\t\tgoto out;\n"
+              "\t} else {\n"
+              "\t\tret = mt6357_led_hw_on(cdev, 255);\n"
+              "\t\tif (ret < 0)\n"
+              "\t\t\tgoto out;\n"
+              "\t}\n"
+          )
+          new = (
+              "\t/* InnovaTex: polarity normal, 0 = mati, >0 = nyala sesuai level */\n"
+              "\tif (brightness) {\n"
+              "\t\tret = mt6357_led_hw_on(cdev, brightness);\n"
+              "\t\tif (ret < 0)\n"
+              "\t\t\tgoto out;\n"
+              "\t} else {\n"
+              "\t\tret = mt6357_led_hw_off(cdev);\n"
+              "\t}\n"
+          )
+          assert old in t, "leds-mt6357 polarity anchor not found"
+          p.write_text(t.replace(old, new, 1))
+          print("[OK] front LED polarity fixed (no ISINK invert)")
+          PYLED
+
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
         run: |
           python3 - <<'PY'
