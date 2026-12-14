@@ -2779,12 +2779,19 @@ jobs:
           COMMON_FLAGS="ARCH=arm64 O=out CC=clang CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_ARM32=arm-linux-gnueabi- LD=ld.lld AR=llvm-ar NM=llvm-nm OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump STRIP=llvm-strip"
           make $COMMON_FLAGS boratf_defconfig
           scripts/kconfig/merge_config.sh -m -O out out/.config ../configs/x669c.fragment
-          # b71: izinkan modul vendor stok (memfusion, fpsgo, met, mm_defrag)
-          # dimuat walaupun dibangun untuk 4.19.191 dengan modversions.
-          scripts/config --file out/.config -e MODULE_FORCE_LOAD
+          # b83: MODVERSIONS & MODULE_FORCE_LOAD dikembalikan ke default (y / not set)
+          # seperti b56, karena MODVERSIONS=n + FORCE_LOAD tidak menyembuhkan kamera
+          # dan berisiko pada ABI modul vendor.
+          scripts/config --file out/.config -d MODULE_FORCE_LOAD
           make $COMMON_FLAGS olddefconfig
-          # b83: MODVERSIONS dikembalikan ke default (y) seperti b56.
+          # b84: SELinux bisa digonta-ganti lewat root shell / KSU Manager.
+          # DEVELOP=y wajib supaya setenforce 0/1 tidak "Permission denied".
+          # BOOTPARAM_VALUE=1 → default boot enforcing (aman untuk banking).
+          scripts/config --file out/.config -e SECURITY_SELINUX_DEVELOP
+          scripts/config --file out/.config --set-val SECURITY_SELINUX_BOOTPARAM_VALUE 1
           make $COMMON_FLAGS olddefconfig
+          echo "=== SELinux toggle verification ==="
+          grep -E '^CONFIG_SECURITY_SELINUX(_DEVELOP|_BOOTPARAM|_BOOTPARAM_VALUE)?=' out/.config
           echo "=== Key Active Config Verification ==="
           grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_PSTORE|CONFIG_TRUSTONIC_TEE_SUPPORT|CONFIG_TRUSTONIC_TEE_VERSION|CONFIG_MTK_TEE_GP_SUPPORT|CONFIG_MICROTRUST_TEE_SUPPORT|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_MTK_HIGH_FRAME_RATE|CONFIG_TOUCHSCREEN_FT8057|CONFIG_MTK_CHARGER|CONFIG_CHARGER_BQ24158_V1|CONFIG_TCPC_RT1711H|CONFIG_TCPC_WUSB3801|CONFIG_USB_POWER_DELIVERY|CONFIG_TCT_PROJECT_BORATF|CONFIG_TCT_DEVICEINFO|CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_ATH9K_HTC|CONFIG_RTL8187|CONFIG_MT7601U|CONFIG_USB_CONFIGFS_F_HID|CONFIG_BT_HCIBTUSB|CONFIG_USB_SERIAL_CH341|CONFIG_SYSVIPC|CONFIG_NET_SCH_FQ_CODEL|CONFIG_DEFAULT_BBR|CONFIG_CRYPTO_ZSTD|CONFIG_MTK_GPU_VERSION|CONFIG_MTK_MD1_SUPPORT)=' out/.config
 
