@@ -2949,6 +2949,53 @@ jobs:
           print("[PASS] All X669C hardware driver binary gates passed!")
           PY
 
+      - name: Patch ramdisk fingerprint ke XOS stock (hilangkan dialog "internal problem")
+        run: |
+          # Ramdisk bawaan berasal dari OrangeFox/TWRP: fingerprint 16.1.0 test-keys.
+          # HP jalan di XOS 12 user/release-keys, jadi Android menganggap boot
+          # tidak konsisten dan memunculkan dialog "internal problem".
+          # Samakan semua fingerprint di ramdisk ke nilai ro.build.fingerprint XOS.
+          FP='Infinix/X669C-GL/Infinix-X669C:12/SP1A.210812.016/250122V1402:user/release-keys'
+          mkdir -p /tmp/rdpatch && cd /tmp/rdpatch
+          gzip -dc "$GITHUB_WORKSPACE/assets/ramdisk.cpio.gz" | cpio -idm --quiet
+          python3 - <<'PYFP'
+          from pathlib import Path
+          FP = 'Infinix/X669C-GL/Infinix-X669C:12/SP1A.210812.016/250122V1402:user/release-keys'
+          KEYS = [
+              'ro.bootimage.build.fingerprint',
+              'ro.system.build.fingerprint',
+              'ro.vendor.build.fingerprint',
+              'ro.odm.build.fingerprint',
+              'ro.product.build.fingerprint',
+          ]
+          def patch(path):
+              p = Path(path)
+              if not p.exists():
+                  return
+              lines = p.read_text(errors='ignore').splitlines()
+              found = set()
+              out = []
+              for line in lines:
+                  key = line.split('=', 1)[0]
+                  if key in KEYS:
+                      out.append(f'{key}={FP}')
+                      found.add(key)
+                  elif key == 'ro.build.tags':
+                      out.append('ro.build.tags=release-keys')
+                  elif key == 'ro.build.type':
+                      out.append('ro.build.type=user')
+                  else:
+                      out.append(line)
+              for key in KEYS - found:
+                  out.append(f'{key}={FP}')
+              p.write_text('\n'.join(out) + '\n')
+          patch('prop.default')
+          patch('system/etc/ramdisk/build.prop')
+          print('[OK] fingerprint ramdisk disamakan ke XOS 12 release-keys')
+          PYFP
+          find . -mindepth 1 -print0 | cpio -o -0 -H newc --quiet | gzip -9 > "$GITHUB_WORKSPACE/assets/ramdisk-xos.cpio.gz"
+          ls -lh "$GITHUB_WORKSPACE/assets/ramdisk-xos.cpio.gz"
+
       - name: Package AnyKernel3 flashable zip (OrangeFox R12.0 ready)
         run: |
           git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ak3
@@ -2967,7 +3014,7 @@ jobs:
           # flash to boot_a OR boot_b, whichever slot is active.
           python3 tools/pack_bootimg.py \
             --kernel dist/Image.gz \
-            --ramdisk assets/ramdisk.cpio.gz \
+            --ramdisk assets/ramdisk-xos.cpio.gz \
             --dtb assets/x669c.dtb \
             --out "dist/boot_X669C_4.19.325_b${{ github.run_number }}.img" \
             --pad-to 33554432
