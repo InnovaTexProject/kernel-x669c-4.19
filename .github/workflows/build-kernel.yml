@@ -3072,6 +3072,32 @@ jobs:
             dist/Image.gz
             dist/x669c-4.19.325.config
 
+      - name: Upload build artifacts ke Google Drive
+        if: success()
+        env:
+          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONFIG_B64 }}
+        run: |
+          # Pasang rclone kalau runner belum punya
+          if ! command -v rclone >/dev/null 2>&1; then
+            curl -s https://rclone.org/install.sh | sudo bash
+          fi
+          mkdir -p ~/.config/rclone
+          printf '%s' "$RCLONE_CONF_B64" | base64 -d > ~/.config/rclone/rclone.conf
+          chmod 600 ~/.config/rclone/rclone.conf
+          DEST="gdrive:InnovaTex/kernel-builds"
+          rclone mkdir "$DEST"
+          B=${{ github.run_number }}
+          for f in \
+            "dist/AnyKernel3-X669C-4.19.325-KSUN-b${B}.zip" \
+            "dist/boot_X669C_4.19.325_b${B}.img" \
+            "dist/Image.gz" \
+            "dist/x669c-4.19.325.config"; do
+            [ -f "$f" ] || continue
+            rclone copyto "$f" "$DEST/$(basename "$f")"
+            echo "[DRIVE] $(basename "$f")"
+          done
+          echo "[OK] Semua artefak build #${B} tersimpan di $DEST"
+
       - name: Export full patched source tree to x669c-source branch
         if: success()
         run: |
