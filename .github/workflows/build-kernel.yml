@@ -2837,7 +2837,7 @@ jobs:
           t = dp.read_text()
           anchor = '#include <linux/version.h>'
           assert anchor in t, "version.h anchor not found in dispatch.c"
-          t = t.replace(anchor, anchor + "\n#include <linux/sched/task.h>", 1)
+          t = t.replace(anchor, anchor + "\n#include <linux/sched/task.h>\n#include <linux/sched/signal.h>", 1)
           old_ig = "    struct pid *init_group = task_pgrp(&init_task);"
           assert old_ig in t, "init_group anchor not found in dispatch.c"
           new_ig = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    struct pid *init_group = init_task.signal->pgrp;\n#else\n" + old_ig + "\n#endif"
