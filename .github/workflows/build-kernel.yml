@@ -2586,6 +2586,17 @@ jobs:
           sc2.write_text(t.replace(anchor, shim, 1))
           print("[OK] supercall.c TWA_RESUME shim untuk 4.19")
           PY
+          # app_profile.c: seccomp.filter_count baru ada di kernel 5.11+; 4.19 struct seccomp hanya mode+filter
+          python3 - <<'PY'
+          from pathlib import Path
+          ap = Path("drivers/kernelsu/policy/app_profile.c")
+          t = ap.read_text()
+          old_fc = "    atomic_set(&current->seccomp.filter_count, 0);"
+          assert old_fc in t, "filter_count anchor not found in app_profile.c"
+          new_fc = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)\n" + old_fc + "\n#endif"
+          ap.write_text(t.replace(old_fc, new_fc, 1))
+          print("[OK] app_profile.c seccomp.filter_count diguard untuk 4.19 (field baru di 5.11+)")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
