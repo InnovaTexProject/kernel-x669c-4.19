@@ -2407,7 +2407,7 @@ jobs:
           print("[OK] Backported path_umount() for SukiSU-Nova")
           PY
 
-      - name: Integrate SukiSU-Nova v3.0.0 (manual hook 4.19 test)
+      - name: Integrate SukiSU-Nova v3.0.0 (syscall-table hook mode)
         run: |
           cd kernel
           # SukiSU-Nova: clone upstream v3.0.0 lalu symlink driver seperti setup.sh resmi.
@@ -2415,10 +2415,8 @@ jobs:
           ln -sfn ../KernelSU/kernel drivers/kernelsu
           grep -q kernelsu drivers/Makefile || printf "\nobj-\$(CONFIG_KSU) += kernelsu/\n" >> drivers/Makefile
           grep -q 'source "drivers/kernelsu/Kconfig"' drivers/Kconfig || sed -i "/endmenu/i\source \"drivers/kernelsu/Kconfig\"" drivers/Kconfig
-          # Manual hooks resmi SukiSU untuk kernel 4.19 (fs/exec, open, read_write, stat, input, pty)
-          curl -LSs "https://raw.githubusercontent.com/SukiSU-Nova/SukiSU_patch/main/4.19/ksu_hooks_sukisu_4.19.patch" -o ../ksu_hooks_sukisu_4.19.patch
-          patch -p1 --forward < ../ksu_hooks_sukisu_4.19.patch || { echo "[FAIL] SukiSU 4.19 hooks patch tidak apply"; exit 1; }
-          grep -q "ksu_handle" fs/exec.c && echo "[OK] SukiSU manual hooks wired (patch 4.19 resmi)"
+          # v3.0.0 tidak punya mode manual-hook: driver hook syscall table sendiri (patch_memory).
+          # Patch manual 4.19 komunitas menargetkan API v2 (ksu_handle_* lama) -> undefined symbol di v3, jadi tidak dipakai.
           # MODULE_IMPORT_NS belum ada di kernel 4.19 (baru di 5.4+): guard dengan #ifdef
           python3 - <<'PY'
           from pathlib import Path
@@ -2596,6 +2594,17 @@ jobs:
           new_fc = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)\n" + old_fc + "\n#endif"
           ap.write_text(t.replace(old_fc, new_fc, 1))
           print("[OK] app_profile.c seccomp.filter_count diguard untuk 4.19 (field baru di 5.11+)")
+          PY
+          # app_profile.c: seccomp_filter_release rename dari put_seccomp_filter di 5.11; 4.19 pakai nama lama
+          python3 - <<'PY'
+          from pathlib import Path
+          ap2 = Path("drivers/kernelsu/policy/app_profile.c")
+          t = ap2.read_text()
+          old_rel = "    seccomp_filter_release(fake);"
+          assert old_rel in t, "seccomp_filter_release call anchor not found in app_profile.c"
+          new_rel = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)\n" + old_rel + "\n#else\n    put_seccomp_filter(fake); /* 4.19 name for seccomp_filter_release */\n#endif"
+          ap2.write_text(t.replace(old_rel, new_rel, 1))
+          print("[OK] app_profile.c put_seccomp_filter untuk <5.11")
           PY
           # cpu_spoof.c: clocksource.vdso_clock_mode baru ada di kernel 5.10+; 4.19 tidak punya field ini
           python3 - <<'PY'
