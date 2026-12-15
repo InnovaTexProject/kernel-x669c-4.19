@@ -2436,6 +2436,16 @@ jobs:
           init_c.write_text(t)
           print("[OK] MODULE_IMPORT_NS guarded for 4.19")
           PY
+          # linux/pgtable.h baru ada di 5.0+; 4.19 pakai asm/pgtable.h (sucompat.c tidak pakai simbol pgtable langsung)
+          python3 - <<'PY'
+          from pathlib import Path
+          sc = Path("drivers/kernelsu/feature/sucompat.c")
+          t = sc.read_text()
+          old = "#include <linux/pgtable.h>"
+          assert old in t, "pgtable include anchor not found in sucompat.c"
+          sc.write_text(t.replace(old, "#include <asm/pgtable.h> /* 4.19: linux/pgtable.h belum ada */", 1))
+          print("[OK] sucompat pgtable include -> asm/pgtable.h untuk 4.19")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
