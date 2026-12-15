@@ -2499,6 +2499,17 @@ jobs:
           fw.write_text(t)
           print("[OK] file_wrapper guards utk 4.19 (iopoll/remap >=5.3, anon shim)")
           PY
+          # SECCOMP_ARCH_NATIVE_NR baru di 5.x; 4.19 tidak punya (NR_syscalls arm64=279, bound 512 aman)
+          python3 - <<'PY'
+          from pathlib import Path
+          sc = Path("drivers/kernelsu/infra/seccomp_cache.c")
+          t = sc.read_text()
+          anchor = '#include "infra/seccomp_cache.h"'
+          assert anchor in t, "seccomp_cache.h include anchor not found"
+          shim = anchor + "\n#ifndef SECCOMP_ARCH_NATIVE_NR\n#define SECCOMP_ARCH_NATIVE_NR 512 /* 4.19 compat */\n#endif"
+          sc.write_text(t.replace(anchor, shim, 1))
+          print("[OK] SECCOMP_ARCH_NATIVE_NR shim untuk 4.19")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
