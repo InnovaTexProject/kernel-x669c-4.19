@@ -2694,6 +2694,112 @@ jobs:
           sp.write_text(t)
           print("[OK] sepolicy.c dup/destroy stub untuk <5.11")
           PY
+          # sepolicy.c add_filename_trans: representation modern (stypes/next) baru; 4.19 key berisi stype langsung
+          python3 - <<'PY'
+          from pathlib import Path
+          sp2 = Path("drivers/kernelsu/selinux/sepolicy.c")
+          t = sp2.read_text()
+          old_ft = "static bool add_filename_trans(struct policydb *db, const char *s, const char *t, const char *c, const char *d,\n                               const char *o)\n{\n    struct type_datum *src, *tgt, *def;"
+          assert old_ft in t, "add_filename_trans definition anchor not found in sepolicy.c"
+          compat_ft = (
+              "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)\n"
+              "static bool add_filename_trans(struct policydb *db, const char *s, const char *t, const char *c, const char *d,\n"
+              "                               const char *o)\n"
+              "{\n"
+              "    struct type_datum *src, *tgt, *def;\n"
+              "    struct class_datum *cls;\n"
+              "    struct filename_trans *ft;\n"
+              "    struct filename_trans_datum *trans;\n"
+              "    struct filename_trans key;\n"
+              "    src = symtab_search(&db->p_types, s);\n"
+              "    if (src == NULL) { pr_warn(\"source type %s does not exist\\n\", s); return false; }\n"
+              "    tgt = symtab_search(&db->p_types, t);\n"
+              "    if (tgt == NULL) { pr_warn(\"target type %s does not exist\\n\", t); return false; }\n"
+              "    cls = symtab_search(&db->p_classes, c);\n"
+              "    if (cls == NULL) { pr_warn(\"class %s does not exist\\n\", c); return false; }\n"
+              "    def = symtab_search(&db->p_types, d);\n"
+              "    if (def == NULL) { pr_warn(\"default type %s does not exist\\n\", d); return false; }\n"
+              "    key.stype = src->value; key.ttype = tgt->value; key.tclass = cls->value; key.name = o;\n"
+              "    trans = hashtab_search(db->filename_trans, &key);\n"
+              "    if (trans) { trans->otype = def->value; return true; }\n"
+              "    ft = kzalloc(sizeof(*ft), GFP_KERNEL);\n"
+              "    if (!ft) return false;\n"
+              "    trans = kzalloc(sizeof(*trans), GFP_KERNEL);\n"
+              "    if (!trans) { kfree(ft); return false; }\n"
+              "    *ft = key;\n"
+              "    ft->name = kstrdup(o, GFP_KERNEL);\n"
+              "    if (!ft->name) { kfree(ft); kfree(trans); return false; }\n"
+              "    trans->otype = def->value;\n"
+              "    if (hashtab_insert(db->filename_trans, ft, trans)) { kfree(ft->name); kfree(ft); kfree(trans); return false; }\n"
+              "    ebitmap_set_bit(&db->filename_trans_ttypes, tgt->value - 1, 1);\n"
+              "    return true;\n"
+              "}\n"
+              "#else\n"
+          )
+          t = t.replace(old_ft, compat_ft + old_ft, 1)
+          old_ft_end = "out:\n    return false;\n}\n\nstatic bool add_genfscon"
+          assert old_ft_end in t, "add_filename_trans end anchor not found in sepolicy.c"
+          t = t.replace(old_ft_end, "out:\n    return false;\n}\n#endif\n\nstatic bool add_genfscon", 1)
+          sp2.write_text(t)
+          print("[OK] sepolicy.c add_filename_trans port 4.19")
+          PY
+          # sepolicy.c add_type/add_typeattribute_raw: 4.19 policydb pakai flex_array, bukan plain array
+          python3 - <<'PY'
+          from pathlib import Path
+          sp3 = Path("drivers/kernelsu/selinux/sepolicy.c")
+          t = sp3.read_text()
+          old_at = "static bool add_type(struct policydb *db, const char *type_name, bool attr)\n{\n    struct type_datum *type = symtab_search(&db->p_types, type_name);"
+          assert old_at in t, "add_type definition anchor not found in sepolicy.c"
+          compat_at = (
+              "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n"
+              "static bool add_type(struct policydb *db, const char *type_name, bool attr)\n"
+              "{\n"
+              "    struct type_datum *type = symtab_search(&db->p_types, type_name);\n"
+              "    struct flex_array *new_fa;\n"
+              "    struct ebitmap new_eb;\n"
+              "    struct type_datum *value_ptr;\n"
+              "    char *name_ptr;\n"
+              "    u32 value, i;\n"
+              "    char *key;\n"
+              "    if (type) { pr_warn(\"Type %s already exists\\n\", type_name); return true; }\n"
+              "    value = ++db->p_types.nprim;\n"
+              "    type = kzalloc(sizeof(struct type_datum), GFP_KERNEL);\n"
+              "    if (!type) { pr_err(\"add_type: alloc type_datum failed.\\n\"); return false; }\n"
+              "    type->primary = 1; type->value = value; type->attribute = attr;\n"
+              "    key = kstrdup(type_name, GFP_KERNEL);\n"
+              "    if (!key) { kfree(type); return false; }\n"
+              "    if (symtab_insert(&db->p_types, key, type)) { kfree(key); kfree(type); return false; }\n"
+              "    new_fa = flex_array_alloc(sizeof(struct ebitmap), value, GFP_KERNEL | __GFP_ZERO);\n"
+              "    if (!new_fa) return false;\n"
+              "    for (i = 0; i < value - 1; i++) { struct ebitmap *old = flex_array_get(db->type_attr_map_array, i); if (old) flex_array_put(new_fa, i, old); }\n"
+              "    ebitmap_init(&new_eb); ebitmap_set_bit(&new_eb, value - 1, 1); flex_array_put(new_fa, value - 1, &new_eb);\n"
+              "    flex_array_free(db->type_attr_map_array); db->type_attr_map_array = new_fa;\n"
+              "    new_fa = flex_array_alloc(sizeof(struct type_datum *), value, GFP_KERNEL | __GFP_ZERO);\n"
+              "    if (!new_fa) return false;\n"
+              "    for (i = 0; i < value - 1; i++) { struct type_datum **old = flex_array_get(db->type_val_to_struct_array, i); if (old) flex_array_put(new_fa, i, old); }\n"
+              "    value_ptr = type; flex_array_put(new_fa, value - 1, &value_ptr);\n"
+              "    flex_array_free(db->type_val_to_struct_array); db->type_val_to_struct_array = new_fa;\n"
+              "    new_fa = flex_array_alloc(sizeof(char *), value, GFP_KERNEL | __GFP_ZERO);\n"
+              "    if (!new_fa) return false;\n"
+              "    for (i = 0; i < value - 1; i++) { char **old = flex_array_get(db->sym_val_to_name[SYM_TYPES], i); if (old) flex_array_put(new_fa, i, old); }\n"
+              "    name_ptr = key; flex_array_put(new_fa, value - 1, &name_ptr);\n"
+              "    flex_array_free(db->sym_val_to_name[SYM_TYPES]); db->sym_val_to_name[SYM_TYPES] = new_fa;\n"
+              "    for (i = 0; i < db->p_roles.nprim; i++) ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);\n"
+              "    return true;\n"
+              "}\n"
+              "#else\n"
+          )
+          t = t.replace(old_at, compat_at + old_at, 1)
+          old_at_end = "    return true;\n}\n\nstatic bool set_type_state(struct policydb *db, const char *type_name, bool permissive)"
+          assert old_at_end in t, "add_type end anchor not found in sepolicy.c"
+          t = t.replace(old_at_end, "    return true;\n}\n#endif\n\nstatic bool set_type_state(struct policydb *db, const char *type_name, bool permissive)", 1)
+          old_sa = "    struct ebitmap *sattr = &db->type_attr_map_array[type->value - 1];"
+          assert old_sa in t, "sattr anchor not found in sepolicy.c"
+          new_sa = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n    struct ebitmap *sattr = flex_array_get(db->type_attr_map_array, type->value - 1);\n#else\n" + old_sa + "\n#endif"
+          t = t.replace(old_sa, new_sa, 1)
+          sp3.write_text(t)
+          print("[OK] sepolicy.c add_type flex_array port 4.19")
+          PY
           # rules.c: selinux_policy swap-RCU baru di 5.11+; 4.19 modif policydb in-place di bawah ss->policy_rwlock
           python3 - <<'PY'
           from pathlib import Path
