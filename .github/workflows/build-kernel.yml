@@ -2668,6 +2668,68 @@ jobs:
           sh.write_text(t)
           print("[OK] selinux_hide.c cred->security langsung untuk <5.13")
           PY
+          # selinux_hide: bergantung penuh pada selinux_policy swap-RCU (5.11+); stub untuk 4.19 tes pertama
+          python3 - <<'PY'
+          from pathlib import Path
+          hd = Path("drivers/kernelsu/feature/selinux_hide.c")
+          t = hd.read_text()
+          anchor = '#include "selinux_hide.h"'
+          assert anchor in t, "selinux_hide.h anchor not found in selinux_hide.c"
+          stub = "#include <linux/version.h>\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n/* 4.19: selinux_hide needs selinux_policy (5.11+); stubbed for first boot test */\nvoid ksu_selinux_hide_init(void) {}\nvoid ksu_selinux_hide_exit(void) {}\nvoid ksu_selinux_hide_drop_backup_if_unused(void) {}\nvoid ksu_selinux_hide_handle_second_stage(void) {}\nvoid ksu_selinux_hide_handle_post_fs_data(void) {}\n#else\n"
+          t = stub + t
+          t = t.rstrip("\n") + "\n#endif\n"
+          hd.write_text(t)
+          print("[OK] selinux_hide stub untuk <5.11 (butuh selinux_policy)")
+          PY
+          # sepolicy.c dup/destroy: struct selinux_policy baru di 5.11+; stub EOPNOTSUPP untuk 4.19
+          python3 - <<'PY'
+          from pathlib import Path
+          sp = Path("drivers/kernelsu/selinux/sepolicy.c")
+          t = sp.read_text()
+          old_sp = "void ksu_destroy_sepolicy(struct selinux_policy *pol)"
+          assert old_sp in t, "ksu_destroy_sepolicy anchor not found in sepolicy.c"
+          new_sp = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\nvoid ksu_destroy_sepolicy(struct selinux_policy *pol) { (void)pol; }\nstruct selinux_policy *ksu_dup_sepolicy(struct selinux_policy *old_pol) { (void)old_pol; return ERR_PTR(-EOPNOTSUPP); }\n#else\n" + old_sp
+          t = t.replace(old_sp, new_sp, 1)
+          t = t.rstrip("\n") + "\n#endif\n"
+          sp.write_text(t)
+          print("[OK] sepolicy.c dup/destroy stub untuk <5.11")
+          PY
+          # rules.c: selinux_policy swap-RCU baru di 5.11+; 4.19 modif policydb in-place di bawah ss->policy_rwlock
+          python3 - <<'PY'
+          from pathlib import Path
+          ru = Path("drivers/kernelsu/selinux/rules.c")
+          t = ru.read_text()
+          old_decl = "    struct selinux_policy *pol, *old_pol;\n    struct policydb *db;"
+          assert t.count(old_decl) == 2, "decl anchor count != 2 in rules.c"
+          new_decl = old_decl + "\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n    struct selinux_ss *ss;\n#endif"
+          t = t.replace(old_decl, new_decl, 1)
+          assert old_decl in t, "second decl anchor not found in rules.c"
+          t = t.replace(old_decl, new_decl, 1)
+          old_lock = "    mutex_lock(&selinux_state.policy_mutex);\n\n    old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));"
+          assert old_lock in t, "apply lock anchor not found in rules.c"
+          new_lock = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n    ss = selinux_state.ss;\n    if (!ss)\n        return;\n    db = &ss->policydb;\n    write_lock(&ss->policy_rwlock);\n    ss->latest_granting++;\n    backup_sepolicy = NULL;\n    pol = NULL;\n    old_pol = NULL;\n#else\n" + old_lock + "\n#endif"
+          t = t.replace(old_lock, new_lock, 1)
+          old_bk = "    backup_sepolicy = ksu_dup_sepolicy(old_pol);"
+          assert old_bk in t, "backup anchor not found in rules.c"
+          t = t.replace(old_bk, "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)\n" + old_bk, 1)
+          old_warn = "        pr_warn(\"failed to save original type metadata, use backup lookups\\n\");"
+          assert old_warn in t, "original types warn anchor not found in rules.c"
+          t = t.replace(old_warn, old_warn + "\n#endif", 1)
+          old_tail = "    rcu_assign_pointer(selinux_state.policy, pol);\n    synchronize_rcu();\n    ksu_destroy_sepolicy(old_pol);\n\n    reset_avc_cache(pol->latest_granting);\nout_unlock:\n    mutex_unlock(&selinux_state.policy_mutex);"
+          assert old_tail in t, "apply tail anchor not found in rules.c"
+          new_tail = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n    write_unlock(&ss->policy_rwlock);\n    reset_avc_cache(ss->latest_granting);\n#else\n" + old_tail + "\n#endif"
+          t = t.replace(old_tail, new_tail, 1)
+          old_hlock = "    mutex_lock(&selinux_state.policy_mutex);\n\n    old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));\n    pol = ksu_dup_sepolicy(old_pol);\n    if (IS_ERR(pol)) {\n        ret = PTR_ERR(pol);\n        pr_err(\"ksu_dup_sepolicy err: %d\\n\", ret);\n        goto out_unlock;\n    }\n    db = &pol->policydb;"
+          assert old_hlock in t, "handle lock anchor not found in rules.c"
+          new_hlock = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n    ss = selinux_state.ss;\n    if (!ss) {\n        ret = -ENODEV;\n        goto out_free;\n    }\n    db = &ss->policydb;\n    write_lock(&ss->policy_rwlock);\n#else\n" + old_hlock + "\n#endif"
+          t = t.replace(old_hlock, new_hlock, 1)
+          old_htail = "    pol->latest_granting = old_pol->latest_granting + 1;\n    if (!ksu_advance_original_types(db, &old_pol->policydb, old_pol->latest_granting, pol->latest_granting))\n        pr_warn(\"failed to carry original type metadata, use backup lookups\\n\");\n\n    rcu_assign_pointer(selinux_state.policy, pol);\n    synchronize_rcu();\n    ksu_destroy_sepolicy(old_pol);\n\n    reset_avc_cache(pol->latest_granting);\n    ret = success_cmd_count;\n    goto out_unlock;\n\nout_drop_new_policy:\n    ksu_destroy_sepolicy(pol);\nout_unlock:\n    mutex_unlock(&selinux_state.policy_mutex);"
+          assert old_htail in t, "handle tail anchor not found in rules.c"
+          new_htail = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n    ss->latest_granting++;\n    write_unlock(&ss->policy_rwlock);\n    reset_avc_cache(ss->latest_granting);\n#else\n    pol->latest_granting = old_pol->latest_granting + 1;\n    if (!ksu_advance_original_types(db, &old_pol->policydb, old_pol->latest_granting, pol->latest_granting))\n        pr_warn(\"failed to carry original type metadata, use backup lookups\\n\");\n\n    rcu_assign_pointer(selinux_state.policy, pol);\n    synchronize_rcu();\n    ksu_destroy_sepolicy(old_pol);\n\n    reset_avc_cache(pol->latest_granting);\n#endif\n    ret = success_cmd_count;\n    goto out_unlock;\n\nout_drop_new_policy:\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n    write_unlock(&ss->policy_rwlock);\n#else\n    ksu_destroy_sepolicy(pol);\n#endif\nout_unlock:\n#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 11, 0)\n    mutex_unlock(&selinux_state.policy_mutex);\n#endif"
+          t = t.replace(old_htail, new_htail, 1)
+          ru.write_text(t)
+          print("[OK] rules.c in-place policydb untuk <5.11 (policy_rwlock)")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
