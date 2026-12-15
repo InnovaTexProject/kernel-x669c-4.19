@@ -2463,6 +2463,42 @@ jobs:
           pm.write_text(t.replace(anchor, shim, 1))
           print("[OK] patch_memory copy_to_kernel_nofault shim untuk 4.19")
           PY
+          # file_wrapper.c SukiSU v3 pakai API 5.3+ (iopoll, remap_file_range) & anon security 6.x: guard untuk 4.19
+          python3 - <<'PY'
+          from pathlib import Path
+          fw = Path("drivers/kernelsu/infra/file_wrapper.c")
+          t = fw.read_text()
+          # 1) iopoll wrapper: hanya >=5.3 (field file_operations.iopoll baru di 5.3)
+          assert "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\nstatic int ksu_wrapper_iopoll" in t, "iopoll wrapper anchor not found"
+          t = t.replace(
+              "#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\nstatic int ksu_wrapper_iopoll",
+              "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)\n#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\nstatic int ksu_wrapper_iopoll", 1)
+          assert "    return orig->f_op->iopoll(kiocb, spin);\n}\n#endif\n" in t, "iopoll spin anchor not found"
+          t = t.replace(
+              "    return orig->f_op->iopoll(kiocb, spin);\n}\n#endif\n",
+              "    return orig->f_op->iopoll(kiocb, spin);\n}\n#endif\n#endif\n", 1)
+          # 2) remap_file_range wrapper: hanya >=5.3
+          t = t.replace(
+              "static loff_t ksu_wrapper_remap_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out,",
+              "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)\nstatic loff_t ksu_wrapper_remap_file_range(struct file *file_in, loff_t pos_in, struct file *file_out, loff_t pos_out,", 1)
+          t = t.replace(
+              "static int ksu_wrapper_fadvise(struct file *fp, loff_t off1, loff_t off2, int flags)",
+              "#endif /* >=5.3 remap_file_range */\n\nstatic int ksu_wrapper_fadvise(struct file *fp, loff_t off1, loff_t off2, int flags)", 1)
+          # 3) assignment iopoll + remap_file_range diguard versi sama
+          t = t.replace(
+              "    p->ops.iopoll = fp->f_op->iopoll ? ksu_wrapper_iopoll : NULL;",
+              "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)\n    p->ops.iopoll = fp->f_op->iopoll ? ksu_wrapper_iopoll : NULL;\n#endif", 1)
+          t = t.replace(
+              "    p->ops.remap_file_range = fp->f_op->remap_file_range ? ksu_wrapper_remap_file_range : NULL;",
+              "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)\n    p->ops.remap_file_range = fp->f_op->remap_file_range ? ksu_wrapper_remap_file_range : NULL;\n#endif", 1)
+          # 4) shim security_inode_init_security_anon untuk <6.0 (4.19 tidak punya; stub return 0)
+          anchor = '#include "infra/file_wrapper.h"'
+          assert anchor in t, "file_wrapper.h include anchor not found"
+          shim = anchor + "\n#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)\nstatic inline int security_inode_init_security_anon(struct inode *inode, const struct qstr *qname, struct inode *context_inode) { (void)inode; (void)qname; (void)context_inode; return 0; }\n#endif"
+          t = t.replace(anchor, shim, 1)
+          fw.write_text(t)
+          print("[OK] file_wrapper guards utk 4.19 (iopoll/remap >=5.3, anon shim)")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
