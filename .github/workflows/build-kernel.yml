@@ -2452,6 +2452,17 @@ jobs:
           sc.write_text(t)
           print("[OK] sucompat pgtable include -> asm/pgtable.h + shim strncpy_from_user_nofault untuk 4.19")
           PY
+          # copy_to_kernel_nofault baru di 5.18+; 4.19 pakai probe_kernel_write (return 0/-EFAULT sama)
+          python3 - <<'PY'
+          from pathlib import Path
+          pm = Path("drivers/kernelsu/hook/arm64/patch_memory.c")
+          t = pm.read_text()
+          anchor = '#include "asm-generic/fixmap.h"'
+          assert anchor in t, "fixmap include anchor not found in patch_memory.c"
+          shim = anchor + "\n/* 4.19 compat: copy_to_kernel_nofault -> probe_kernel_write */\nstatic inline long copy_to_kernel_nofault(void *dst, const void *src, size_t count) { return probe_kernel_write(dst, src, count); }"
+          pm.write_text(t.replace(anchor, shim, 1))
+          print("[OK] patch_memory copy_to_kernel_nofault shim untuk 4.19")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
