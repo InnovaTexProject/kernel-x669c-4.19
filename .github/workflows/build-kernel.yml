@@ -3083,6 +3083,10 @@ jobs:
           scripts/config --file out/.config -e SECURITY_SELINUX_DEVELOP
           scripts/config --file out/.config --set-val SECURITY_SELINUX_BOOTPARAM_VALUE 1
           make $COMMON_FLAGS olddefconfig
+          # b86: KPM (SukiSU Nova) — loader ELF .kpm via bridge supercall, select KALLSYMS_ALL
+          scripts/config --file out/.config -e KPM
+          make $COMMON_FLAGS olddefconfig
+          grep -E '^CONFIG_KPM=' out/.config
           echo "=== SELinux toggle verification ==="
           grep -E '^CONFIG_SECURITY_SELINUX(_DEVELOP|_BOOTPARAM|_BOOTPARAM_VALUE)?=' out/.config
           echo "=== Key Active Config Verification ==="
