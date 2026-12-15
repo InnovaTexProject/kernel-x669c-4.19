@@ -2840,15 +2840,15 @@ jobs:
           t = t.replace(anchor, anchor + "\n#include <linux/sched/task.h>\n#include <linux/sched/signal.h>", 1)
           old_ig = "    struct pid *init_group = task_pgrp(&init_task);"
           assert old_ig in t, "init_group anchor not found in dispatch.c"
-          new_ig = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    struct pid *init_group = init_task.signal->pgrp;\n#else\n" + old_ig + "\n#endif"
+          new_ig = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    struct pid *init_group = init_task.signal->pids[PIDTYPE_PGID];\n#else\n" + old_ig + "\n#endif"
           t = t.replace(old_ig, new_ig, 1)
           old_ts = "    if (task_session(p) != task_session(&init_task))"
           assert old_ts in t, "task_session anchor not found in dispatch.c"
-          new_ts = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    if (p->signal->session != init_task.signal->session)\n#else\n" + old_ts + "\n#endif"
+          new_ts = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    if (p->signal->pids[PIDTYPE_SID] != init_task.signal->pids[PIDTYPE_SID])\n#else\n" + old_ts + "\n#endif"
           t = t.replace(old_ts, new_ts, 1)
           old_tp = "    if (task_pgrp(p) != init_group) {"
           assert old_tp in t, "task_pgrp anchor not found in dispatch.c"
-          new_tp = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    if (p->signal->pgrp != init_group) {\n#else\n" + old_tp + "\n#endif"
+          new_tp = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    if (p->signal->pids[PIDTYPE_PGID] != init_group) {\n#else\n" + old_tp + "\n#endif"
           t = t.replace(old_tp, new_tp, 1)
           dp.write_text(t)
           print("[OK] dispatch.c sched/task.h + signal pgrp/session untuk <5.15")
