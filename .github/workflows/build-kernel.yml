@@ -2494,7 +2494,7 @@ jobs:
           # 4) shim security_inode_init_security_anon untuk <6.0 (4.19 tidak punya; stub return 0)
           anchor = '#include "infra/file_wrapper.h"'
           assert anchor in t, "file_wrapper.h include anchor not found"
-          shim = anchor + "\n#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)\nstatic inline int security_inode_init_security_anon(struct inode *inode, const struct qstr *qname, struct inode *context_inode) { (void)inode; (void)qname; (void)context_inode; return 0; }\n#endif"
+          shim = anchor + "\n#if LINUX_VERSION_CODE < KERNEL_VERSION(6, 0, 0)\nstatic inline int security_inode_init_security_anon(struct inode *inode, const struct qstr *qname, const struct inode *context_inode) { (void)inode; (void)qname; (void)context_inode; return 0; }\n#endif"
           t = t.replace(anchor, shim, 1)
           fw.write_text(t)
           print("[OK] file_wrapper guards utk 4.19 (iopoll/remap >=5.3, anon shim)")
