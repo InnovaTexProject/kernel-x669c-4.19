@@ -2867,6 +2867,9 @@ jobs:
           from pathlib import Path
           kp = Path("drivers/kernelsu/extension/kpm/kpm.c")
           t = kp.read_text()
+          old_inc = "#include <linux/kernel.h>"
+          assert old_inc in t, "kernel.h anchor not found in kpm.c"
+          t = t.replace(old_inc, old_inc + "\n#include <linux/version.h>", 1)
           old_ao = "    if (!access_ok(u64_to_user_ptr(cmd.result_code), sizeof(result))) return -EFAULT;"
           assert old_ao in t, "access_ok anchor not found in kpm.c"
           new_ao = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 0, 0)\n" + old_ao + "\n#else\n    if (!access_ok(VERIFY_WRITE, u64_to_user_ptr(cmd.result_code), sizeof(result))) return -EFAULT;\n#endif"
