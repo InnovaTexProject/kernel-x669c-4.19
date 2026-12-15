@@ -2702,9 +2702,7 @@ jobs:
           old_decl = "    struct selinux_policy *pol, *old_pol;\n    struct policydb *db;"
           assert t.count(old_decl) == 2, "decl anchor count != 2 in rules.c"
           new_decl = old_decl + "\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n    struct selinux_ss *ss;\n#endif"
-          t = t.replace(old_decl, new_decl, 1)
-          assert old_decl in t, "second decl anchor not found in rules.c"
-          t = t.replace(old_decl, new_decl, 1)
+          t = t.replace(old_decl, new_decl)
           old_lock = "    mutex_lock(&selinux_state.policy_mutex);\n\n    old_pol = rcu_dereference_protected(selinux_state.policy, lockdep_is_held(&selinux_state.policy_mutex));"
           assert old_lock in t, "apply lock anchor not found in rules.c"
           new_lock = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n    ss = selinux_state.ss;\n    if (!ss)\n        return;\n    db = &ss->policydb;\n    write_lock(&ss->policy_rwlock);\n    ss->latest_granting++;\n    backup_sepolicy = NULL;\n    pol = NULL;\n    old_pol = NULL;\n#else\n" + old_lock + "\n#endif"
