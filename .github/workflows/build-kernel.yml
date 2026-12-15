@@ -2564,6 +2564,28 @@ jobs:
           po.write_text(t.replace(old_ops, new_ops, 1))
           print("[OK] pkg_observer fsnotify handle_event compat untuk 4.19")
           PY
+          # allowlist.c: TWA_RESUME (<5.8 task_work_add bool), put_task_struct (sched/task.h), fallthrough (<5.0) untuk 4.19
+          python3 - <<'PY'
+          from pathlib import Path
+          al = Path("drivers/kernelsu/policy/allowlist.c")
+          t = al.read_text()
+          anchor = '#include <linux/version.h>'
+          assert anchor in t, "version.h anchor not found in allowlist.c"
+          shim = anchor + "\n#include <linux/sched/task.h>\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0) && !defined(TWA_RESUME)\n#define TWA_RESUME true /* 4.19 task_work_add takes bool */\n#endif\n#ifndef fallthrough\n#define fallthrough do {} while (0) /* 4.19 has no fallthrough macro */\n#endif"
+          al.write_text(t.replace(anchor, shim, 1))
+          print("[OK] allowlist.c TWA_RESUME + sched/task.h + fallthrough shim untuk 4.19")
+          PY
+          # supercall.c: TWA_RESUME juga dipakai di sini, definisi 4.19 belum ada
+          python3 - <<'PY'
+          from pathlib import Path
+          sc2 = Path("drivers/kernelsu/supercall/supercall.c")
+          t = sc2.read_text()
+          anchor = '#include <linux/version.h>'
+          assert anchor in t, "version.h anchor not found in supercall.c"
+          shim = anchor + "\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0) && !defined(TWA_RESUME)\n#define TWA_RESUME true /* 4.19 task_work_add takes bool */\n#endif"
+          sc2.write_text(t.replace(anchor, shim, 1))
+          print("[OK] supercall.c TWA_RESUME shim untuk 4.19")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
