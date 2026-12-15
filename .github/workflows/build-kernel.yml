@@ -2771,18 +2771,18 @@ jobs:
               "    if (symtab_insert(&db->p_types, key, type)) { kfree(key); kfree(type); return false; }\n"
               "    new_fa = flex_array_alloc(sizeof(struct ebitmap), value, GFP_KERNEL | __GFP_ZERO);\n"
               "    if (!new_fa) return false;\n"
-              "    for (i = 0; i < value - 1; i++) { struct ebitmap *old = flex_array_get(db->type_attr_map_array, i); if (old) flex_array_put(new_fa, i, old); }\n"
-              "    ebitmap_init(&new_eb); ebitmap_set_bit(&new_eb, value - 1, 1); flex_array_put(new_fa, value - 1, &new_eb);\n"
+              "    for (i = 0; i < value - 1; i++) { struct ebitmap *old = flex_array_get(db->type_attr_map_array, i); if (old) flex_array_put(new_fa, i, old, GFP_KERNEL); }\n"
+              "    ebitmap_init(&new_eb); ebitmap_set_bit(&new_eb, value - 1, 1); flex_array_put(new_fa, value - 1, &new_eb, GFP_KERNEL);\n"
               "    flex_array_free(db->type_attr_map_array); db->type_attr_map_array = new_fa;\n"
               "    new_fa = flex_array_alloc(sizeof(struct type_datum *), value, GFP_KERNEL | __GFP_ZERO);\n"
               "    if (!new_fa) return false;\n"
-              "    for (i = 0; i < value - 1; i++) { struct type_datum **old = flex_array_get(db->type_val_to_struct_array, i); if (old) flex_array_put(new_fa, i, old); }\n"
-              "    value_ptr = type; flex_array_put(new_fa, value - 1, &value_ptr);\n"
+              "    for (i = 0; i < value - 1; i++) { struct type_datum **old = flex_array_get(db->type_val_to_struct_array, i); if (old) flex_array_put(new_fa, i, old, GFP_KERNEL); }\n"
+              "    value_ptr = type; flex_array_put(new_fa, value - 1, &value_ptr, GFP_KERNEL);\n"
               "    flex_array_free(db->type_val_to_struct_array); db->type_val_to_struct_array = new_fa;\n"
               "    new_fa = flex_array_alloc(sizeof(char *), value, GFP_KERNEL | __GFP_ZERO);\n"
               "    if (!new_fa) return false;\n"
-              "    for (i = 0; i < value - 1; i++) { char **old = flex_array_get(db->sym_val_to_name[SYM_TYPES], i); if (old) flex_array_put(new_fa, i, old); }\n"
-              "    name_ptr = key; flex_array_put(new_fa, value - 1, &name_ptr);\n"
+              "    for (i = 0; i < value - 1; i++) { char **old = flex_array_get(db->sym_val_to_name[SYM_TYPES], i); if (old) flex_array_put(new_fa, i, old, GFP_KERNEL); }\n"
+              "    name_ptr = key; flex_array_put(new_fa, value - 1, &name_ptr, GFP_KERNEL);\n"
               "    flex_array_free(db->sym_val_to_name[SYM_TYPES]); db->sym_val_to_name[SYM_TYPES] = new_fa;\n"
               "    for (i = 0; i < db->p_roles.nprim; i++) ebitmap_set_bit(&db->role_val_to_struct[i]->types, value - 1, 1);\n"
               "    return true;\n"
@@ -2799,6 +2799,26 @@ jobs:
           t = t.replace(old_sa, new_sa, 1)
           sp3.write_text(t)
           print("[OK] sepolicy.c add_type flex_array port 4.19")
+          PY
+          # sepolicy.c remove_avtab_node: 4.19 avtab.htable adalah flex_array bucket pointer, bukan plain array
+          python3 - <<'PY'
+          from pathlib import Path
+          sp4 = Path("drivers/kernelsu/selinux/sepolicy.c")
+          t = sp4.read_text()
+          old_loop = "        prev = NULL;\n        for (n = db->te_avtab.htable[i]; n; prev = n, n = n->next) {"
+          assert old_loop in t, "avtab loop anchor not found in sepolicy.c"
+          new_loop = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n        struct avtab_node **bucket = flex_array_get(db->te_avtab.htable, i);\n        if (!bucket)\n            continue;\n        prev = NULL;\n        for (n = *bucket; n; prev = n, n = n->next) {\n#else\n" + old_loop + "\n#endif"
+          t = t.replace(old_loop, new_loop, 1)
+          old_head = "                db->te_avtab.htable[i] = n->next;"
+          assert old_head in t, "avtab head anchor not found in sepolicy.c"
+          new_head = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n                *bucket = n->next;\n#else\n" + old_head + "\n#endif"
+          t = t.replace(old_head, new_head, 1)
+          old_rem = "            removed.htable[0] = n;"
+          assert old_rem in t, "avtab removed anchor not found in sepolicy.c"
+          new_rem = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 11, 0)\n            flex_array_put(removed.htable, 0, &n, GFP_KERNEL);\n#else\n" + old_rem + "\n#endif"
+          t = t.replace(old_rem, new_rem, 1)
+          sp4.write_text(t)
+          print("[OK] sepolicy.c remove_avtab_node flex_array bucket port 4.19")
           PY
           # rules.c: selinux_policy swap-RCU baru di 5.11+; 4.19 modif policydb in-place di bawah ss->policy_rwlock
           python3 - <<'PY'
