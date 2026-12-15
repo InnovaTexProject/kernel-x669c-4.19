@@ -2597,6 +2597,17 @@ jobs:
           ap.write_text(t.replace(old_fc, new_fc, 1))
           print("[OK] app_profile.c seccomp.filter_count diguard untuk 4.19 (field baru di 5.11+)")
           PY
+          # cpu_spoof.c: clocksource.vdso_clock_mode baru ada di kernel 5.10+; 4.19 tidak punya field ini
+          python3 - <<'PY'
+          from pathlib import Path
+          cs = Path("drivers/kernelsu/extension/cpu_spoof.c")
+          t = cs.read_text()
+          old_vdso = "                        (*curr_cs_ptr)->vdso_clock_mode =\n                            VDSO_CLOCKMODE_ARCHTIMER;"
+          assert old_vdso in t, "vdso_clock_mode anchor not found in cpu_spoof.c"
+          new_vdso = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)\n" + old_vdso + "\n#endif"
+          cs.write_text(t.replace(old_vdso, new_vdso, 1))
+          print("[OK] cpu_spoof.c vdso_clock_mode diguard untuk 4.19 (field baru di 5.10+)")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
