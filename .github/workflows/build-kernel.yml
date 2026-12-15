@@ -3131,7 +3131,7 @@ jobs:
               b"mtk_charger",
               b"rt2870.bin",
               b"kernelsu",
-              b"sys_reboot: ksu_set_manager_appid",
+              b"Crowning manager",
               b"rt2800usb",
           ]
           forbidden = [
