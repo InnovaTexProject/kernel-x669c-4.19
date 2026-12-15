@@ -2443,8 +2443,14 @@ jobs:
           t = sc.read_text()
           old = "#include <linux/pgtable.h>"
           assert old in t, "pgtable include anchor not found in sucompat.c"
-          sc.write_text(t.replace(old, "#include <asm/pgtable.h> /* 4.19: linux/pgtable.h belum ada */", 1))
-          print("[OK] sucompat pgtable include -> asm/pgtable.h untuk 4.19")
+          t = t.replace(old, "#include <asm/pgtable.h> /* 4.19: linux/pgtable.h belum ada */", 1)
+          # strncpy_from_user_nofault baru di 5.15+; di 4.19 strncpy_from_user perilakunya sama (fault ditangani exception table)
+          anchor2 = "#include <linux/uaccess.h>"
+          assert anchor2 in t, "uaccess include anchor not found in sucompat.c"
+          shim = anchor2 + "\nstatic inline long strncpy_from_user_nofault(char *dst, const char __user *src, long count) { return strncpy_from_user(dst, src, count); }"
+          t = t.replace(anchor2, shim, 1)
+          sc.write_text(t)
+          print("[OK] sucompat pgtable include -> asm/pgtable.h + shim strncpy_from_user_nofault untuk 4.19")
           PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
