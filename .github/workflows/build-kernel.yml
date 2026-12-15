@@ -2608,6 +2608,27 @@ jobs:
           cs.write_text(t.replace(old_vdso, new_vdso, 1))
           print("[OK] cpu_spoof.c vdso_clock_mode diguard untuk 4.19 (field baru di 5.10+)")
           PY
+          # ksud_integration.c + sulog/event.c: copy/strncpy *_nofault baru di 5.8+; 4.19 pakai versi plain
+          python3 - <<'PY'
+          from pathlib import Path
+          ki = Path("drivers/kernelsu/runtime/ksud_integration.c")
+          t = ki.read_text()
+          anchor = '#include <linux/uaccess.h>'
+          assert anchor in t, "uaccess anchor not found in ksud_integration.c"
+          shim = anchor + "\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)\nstatic inline long strncpy_from_user_nofault(char *dst, const char __user *src, long count) { return strncpy_from_user(dst, src, count); }\nstatic inline long copy_from_user_nofault(void *dst, const void __user *src, size_t size) { return copy_from_user(dst, src, size); }\nstatic inline long copy_to_user_nofault(void __user *dst, const void *src, size_t size) { return copy_to_user(dst, src, size); }\n#endif"
+          ki.write_text(t.replace(anchor, shim, 1))
+          print("[OK] ksud_integration.c *_nofault shims untuk 4.19")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          ev = Path("drivers/kernelsu/sulog/event.c")
+          t = ev.read_text()
+          anchor = '#include <linux/version.h>'
+          assert anchor in t, "version.h anchor not found in sulog/event.c"
+          shim = anchor + "\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 8, 0)\nstatic inline long strncpy_from_user_nofault(char *dst, const char __user *src, long count) { return strncpy_from_user(dst, src, count); }\n#endif"
+          ev.write_text(t.replace(anchor, shim, 1))
+          print("[OK] sulog/event.c strncpy_from_user_nofault shim untuk 4.19")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
