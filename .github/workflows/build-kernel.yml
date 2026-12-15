@@ -2510,6 +2510,21 @@ jobs:
           sc.write_text(t.replace(anchor, shim, 1))
           print("[OK] SECCOMP_ARCH_NATIVE_NR shim untuk 4.19")
           PY
+          # su_mount_ns.c pakai API mount baru 5.2+/5.7+ (uapi/mount.h, path_mount): guard untuk 4.19
+          python3 - <<'PY'
+          from pathlib import Path
+          mns = Path("drivers/kernelsu/infra/su_mount_ns.c")
+          t = mns.read_text()
+          old_inc = "#include <uapi/linux/mount.h>"
+          assert old_inc in t, "uapi mount include anchor not found"
+          t = t.replace(old_inc, "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 2, 0)\n#include <uapi/linux/mount.h>\n#endif", 1)
+          old_call = "    int pm_ret = path_mount(NULL, &root_path, NULL, MS_PRIVATE | MS_REC, NULL);"
+          assert old_call in t, "path_mount call anchor not found"
+          new_call = "#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 7, 0)\n    int pm_ret = path_mount(NULL, &root_path, NULL, MS_PRIVATE | MS_REC, NULL);\n#else\n    int pm_ret = 0;\n    pr_warn(\"path_mount unavailable on 4.19, skip make-private\\n\");\n#endif"
+          t = t.replace(old_call, new_call, 1)
+          mns.write_text(t)
+          print("[OK] su_mount_ns diguard untuk 4.19 (uapi/mount.h 5.2+, path_mount 5.7+)")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
