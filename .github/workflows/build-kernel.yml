@@ -2820,6 +2820,16 @@ jobs:
           sp4.write_text(t)
           print("[OK] sepolicy.c remove_avtab_node flex_array bucket port 4.19")
           PY
+          # sulog/event.c: linux/minmax.h baru di 5.4+; 4.19 min/min_t ada di linux/kernel.h (kernel baru tetap tarik minmax dari kernel.h)
+          python3 - <<'PY'
+          from pathlib import Path
+          ev2 = Path("drivers/kernelsu/sulog/event.c")
+          t = ev2.read_text()
+          old_mm = "#include <linux/minmax.h>"
+          assert old_mm in t, "minmax anchor not found in sulog/event.c"
+          ev2.write_text(t.replace(old_mm, "#include <linux/kernel.h> /* 4.19: no linux/minmax.h; min macros in kernel.h */", 1))
+          print("[OK] sulog/event.c minmax.h -> kernel.h untuk 4.19")
+          PY
           # rules.c: selinux_policy swap-RCU baru di 5.11+; 4.19 modif policydb in-place di bawah ss->policy_rwlock
           python3 - <<'PY'
           from pathlib import Path
