@@ -2830,6 +2830,29 @@ jobs:
           ev2.write_text(t.replace(old_mm, "#include <linux/kernel.h> /* 4.19: no linux/minmax.h; min macros in kernel.h */", 1))
           print("[OK] sulog/event.c minmax.h -> kernel.h untuk 4.19")
           PY
+          # supercall/dispatch.c: tasklist_lock/init_task di linux/sched/task.h; task_pgrp/task_session helper baru (4.19 pakai signal->pgrp/session)
+          python3 - <<'PY'
+          from pathlib import Path
+          dp = Path("drivers/kernelsu/supercall/dispatch.c")
+          t = dp.read_text()
+          anchor = '#include <linux/version.h>'
+          assert anchor in t, "version.h anchor not found in dispatch.c"
+          t = t.replace(anchor, anchor + "\n#include <linux/sched/task.h>", 1)
+          old_ig = "    struct pid *init_group = task_pgrp(&init_task);"
+          assert old_ig in t, "init_group anchor not found in dispatch.c"
+          new_ig = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    struct pid *init_group = init_task.signal->pgrp;\n#else\n" + old_ig + "\n#endif"
+          t = t.replace(old_ig, new_ig, 1)
+          old_ts = "    if (task_session(p) != task_session(&init_task))"
+          assert old_ts in t, "task_session anchor not found in dispatch.c"
+          new_ts = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    if (p->signal->session != init_task.signal->session)\n#else\n" + old_ts + "\n#endif"
+          t = t.replace(old_ts, new_ts, 1)
+          old_tp = "    if (task_pgrp(p) != init_group) {"
+          assert old_tp in t, "task_pgrp anchor not found in dispatch.c"
+          new_tp = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)\n    if (p->signal->pgrp != init_group) {\n#else\n" + old_tp + "\n#endif"
+          t = t.replace(old_tp, new_tp, 1)
+          dp.write_text(t)
+          print("[OK] dispatch.c sched/task.h + signal pgrp/session untuk <5.15")
+          PY
           # rules.c: selinux_policy swap-RCU baru di 5.11+; 4.19 modif policydb in-place di bawah ss->policy_rwlock
           python3 - <<'PY'
           from pathlib import Path
