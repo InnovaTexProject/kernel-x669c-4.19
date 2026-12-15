@@ -2640,6 +2640,34 @@ jobs:
           si.write_text(t.replace(old_si, new_si, 1))
           print("[OK] selinux/inode.c i_security langsung untuk <5.13")
           PY
+          # selinux.c + selinux_hide.c: selinux_cred() helper baru di 5.13+; pre-5.13 cred->security langsung task_security_struct
+          python3 - <<'PY'
+          from pathlib import Path
+          sels = Path("drivers/kernelsu/selinux/selinux.c")
+          t = sels.read_text()
+          old1 = "    tsec = selinux_cred(cred);"
+          assert old1 in t, "selinux_cred(cred) anchor not found in selinux.c"
+          new1 = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0)\n    tsec = cred->security;\n#else\n" + old1 + "\n#endif"
+          t = t.replace(old1, new1, 1)
+          old2 = "    const struct task_security_struct *tsec = selinux_cred(cred);"
+          assert old2 in t, "task_security_struct selinux_cred anchor not found in selinux.c"
+          new2 = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0)\n    const struct task_security_struct *tsec = cred->security;\n#else\n" + old2 + "\n#endif"
+          t = t.replace(old2, new2, 1)
+          sels.write_text(t)
+          print("[OK] selinux.c cred->security langsung untuk <5.13")
+          PY
+          python3 - <<'PY'
+          from pathlib import Path
+          sh = Path("drivers/kernelsu/feature/selinux_hide.c")
+          t = sh.read_text()
+          for var in ("cred", "new"):
+              old_h = "    tsec = selinux_cred(" + var + ");"
+              assert old_h in t, "selinux_cred(" + var + ") anchor not found in selinux_hide.c"
+              new_h = "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 13, 0)\n    tsec = " + var + "->security;\n#else\n" + old_h + "\n#endif"
+              t = t.replace(old_h, new_h, 1)
+          sh.write_text(t)
+          print("[OK] selinux_hide.c cred->security langsung untuk <5.13")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
