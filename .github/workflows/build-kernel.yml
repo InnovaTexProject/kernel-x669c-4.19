@@ -2525,6 +2525,45 @@ jobs:
           mns.write_text(t)
           print("[OK] su_mount_ns diguard untuk 4.19 (uapi/mount.h 5.2+, path_mount 5.7+)")
           PY
+          # pkg_observer: handle_inode_event baru ada di kernel 5.9+; 4.19 hanya punya handle_event
+          python3 - <<'PY'
+          from pathlib import Path
+          po = Path("drivers/kernelsu/manager/pkg_observer.c")
+          t = po.read_text()
+          old_ops = "static const struct fsnotify_ops ksu_ops = {\n    .handle_inode_event = ksu_handle_inode_event,\n};"
+          assert old_ops in t, "fsnotify ops anchor not found in pkg_observer.c"
+          compat = (
+              "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)\n"
+              "static int ksu_handle_event_compat(struct fsnotify_group *group, struct inode *inode,\n"
+              "                                   u32 mask, const void *data, int data_type,\n"
+              "                                   const unsigned char *file_name, u32 cookie,\n"
+              "                                   struct fsnotify_iter_info *iter_info)\n"
+              "{\n"
+              "    (void)group; (void)inode; (void)data; (void)data_type;\n"
+              "    (void)cookie; (void)iter_info;\n"
+              "    if (!file_name || (mask & FS_ISDIR))\n"
+              "        return 0;\n"
+              "    if (!strcmp(file_name, \"packages.list\")) {\n"
+              "        pr_info(\"packages.list detected: %d\\n\", mask);\n"
+              "        ksu_defer_track_throne();\n"
+              "    }\n"
+              "    return 0;\n"
+              "}\n"
+              "#endif\n\n"
+          )
+          new_ops = (
+              compat
+              + "static const struct fsnotify_ops ksu_ops = {\n"
+              + "#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 9, 0)\n"
+              + "    .handle_event = ksu_handle_event_compat,\n"
+              + "#else\n"
+              + "    .handle_inode_event = ksu_handle_inode_event,\n"
+              + "#endif\n"
+              + "};"
+          )
+          po.write_text(t.replace(old_ops, new_ops, 1))
+          print("[OK] pkg_observer fsnotify handle_event compat untuk 4.19")
+          PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
