@@ -621,16 +621,17 @@ jobs:
           swchg_path.write_text(swchg)
           print("[OK] Added X669C AW32257 thermal charging curve (38/41/43/45C step-down)")
 
-          # 3g-batt. Fix X669C 5000 mAh battery capacity reporting (b122):
+          # 3g-batt. Fix X669C 5000 mAh battery capacity reporting (b123):
+          #   CONFIG_BATTERY_MT6357 compiles drivers/power/supply/mtk_battery.c.
           #   Donor BoraTF mtk_battery_table.h falls back to g_Q_MAX=2946 mAh because X669C DTB
           #   uses ACTIVE_TABLE=5 + tran_Q_diff=<5000 5000 5000 5000> instead of g_Q_MAX.
-          #   Also fix mtk_battery.c CHARGE_FULL_DESIGN dividing mAh by 10 (reported 294 mAh!).
-          bcore_path = Path("kernel/drivers/power/supply/mediatek/battery/mtk_battery_core.c")
-          bcore = bcore_path.read_text()
+          #   Also fix CHARGE_FULL_DESIGN dividing mAh by 10 (reported 294 mAh!).
+          mbat_path = Path("kernel/drivers/power/supply/mtk_battery.c")
+          mbat = mbat_path.read_text()
           old_bcore = (
               "\t\tfor (j = 0; j < 100; j++) {\n"
-              "\t\t\tif (p[j].charge_r.rdc[0] == 0)\n"
-              "\t\t\t\tp[j].charge_r.rdc[0] = p[j].resistance;\n"
+              "\t\t\tif (p[j].resistance2 == 0)\n"
+              "\t\t\t\tp[j].resistance2 = p[j].resistance;\n"
               "\t}\n"
               "\t}\n"
               "\n"
@@ -638,19 +639,19 @@ jobs:
           )
           new_bcore = (
               "\t\tfor (j = 0; j < 100; j++) {\n"
-              "\t\t\tif (p[j].charge_r.rdc[0] == 0)\n"
-              "\t\t\t\tp[j].charge_r.rdc[0] = p[j].resistance;\n"
+              "\t\t\tif (p[j].resistance2 == 0)\n"
+              "\t\t\t\tp[j].resistance2 = p[j].resistance;\n"
               "\t}\n"
               "\t}\n"
               "\n"
               "\tif (!of_find_property(np, \"g_Q_MAX\", NULL)) {\n"
               "\t\tu32 x669c_qmax = 0;\n"
-              "\t\tint qidx = (gm.battery_id >= 0 && gm.battery_id < TOTAL_BATTERY_NUMBER) ? gm.battery_id : 0;\n"
+              "\t\tint qidx = (gm->battery_id >= 0 && gm->battery_id < TOTAL_BATTERY_NUMBER) ? gm->battery_id : 0;\n"
               "\n"
               "\t\tif (!of_property_read_u32_index(np, \"tran_Q_diff\", qidx, &x669c_qmax) &&\n"
               "\t\t    x669c_qmax >= 3000 && x669c_qmax <= 10000) {\n"
               "\t\t\tfor (i = 0; i < MAX_TABLE; i++)\n"
-              "\t\t\t\tfg_table_cust_data.fg_profile[i].q_max = (int)x669c_qmax;\n"
+              "\t\t\t\tfg_table_cust_data->fg_profile[i].q_max = (int)x669c_qmax;\n"
               "\t\t\tpr_info(\"X669C mtk_battery: q_max=%u mAh from tran_Q_diff[%d]\\n\",\n"
               "\t\t\t\tx669c_qmax, qidx);\n"
               "\t\t}\n"
@@ -658,23 +659,20 @@ jobs:
               "\n"
               "\tif (bat_id >= 0 && bat_id < TOTAL_BATTERY_NUMBER) {"
           )
-          assert old_bcore in bcore, "mtk_battery_core.c q_max fallback anchor not found"
-          bcore = bcore.replace(old_bcore, new_bcore, 1)
-          bcore_path.write_text(bcore)
+          assert old_bcore in mbat, "mtk_battery.c q_max fallback anchor not found"
+          mbat = mbat.replace(old_bcore, new_bcore, 1)
 
-          mbat_path = Path("kernel/drivers/power/supply/mediatek/battery/mtk_battery.c")
-          mbat = mbat_path.read_text()
           old_cfd = (
               "\t\t\tq_max_mah =\n"
-              "\t\t\t\tfg_table_cust_data.fg_profile[\n"
-              "\t\t\t\tgm.battery_id].q_max / 10;\n"
+              "\t\t\t\tgm->fg_table_cust_data.fg_profile[\n"
+              "\t\t\t\tgm->battery_id].q_max / 10;\n"
               "\n"
               "\t\t\tq_max_uah = q_max_mah * 1000;"
           )
           new_cfd = (
               "\t\t\tq_max_mah =\n"
-              "\t\t\t\tfg_table_cust_data.fg_profile[\n"
-              "\t\t\t\tgm.battery_id].q_max;\n"
+              "\t\t\t\tgm->fg_table_cust_data.fg_profile[\n"
+              "\t\t\t\tgm->battery_id].q_max;\n"
               "\t\t\tif (q_max_mah > 10000)\n"
               "\t\t\t\tq_max_mah /= 10;\n"
               "\n"
@@ -683,7 +681,7 @@ jobs:
           assert old_cfd in mbat, "mtk_battery.c CHARGE_FULL_DESIGN anchor not found"
           mbat = mbat.replace(old_cfd, new_cfd, 1)
           mbat_path.write_text(mbat)
-          print("[OK] Patched mtk_battery_core.c & mtk_battery.c (5000 mAh DTB tran_Q_diff + CHARGE_FULL_DESIGN fix)")
+          print("[OK] Patched drivers/power/supply/mtk_battery.c (5000 mAh DTB tran_Q_diff + CHARGE_FULL_DESIGN fix)")
 
           # 3h. Wire Focaltech_Touch_FT8057 to load X669C's own /vendor/firmware/focaltech_ts_fw.bin
           #     Disable 90Hz FTS_DEBUG_EN printk storm (fixes UI/slider/vol stutter!)
