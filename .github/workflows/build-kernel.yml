@@ -2912,6 +2912,87 @@ jobs:
           PY
           ls drivers/kernelsu/Kconfig KernelSU/kernel/Kconfig
 
+      - name: Integrate SusFS (kernel-4.19 patchset + v3 reboot glue)
+        run: |
+          set -e
+          cd kernel
+          # SusFS kernel-4.19 patchset (fs/susfs.c + VFS hooks) + driver glue dispatch
+          # untuk transport reboot ksud v3 (magic2 = SUSFS_MAGIC 0xFAFAFAFA).
+          git clone --depth=1 -b kernel-4.19 https://gitlab.com/simonpunk/susfs4ksu.git ../susfs4ksu
+          git -C ../susfs4ksu checkout 001e69919c6271f690fd00b17e4c721c9e599152
+          cp ../susfs4ksu/kernel_patches/fs/susfs.c fs/
+          cp ../susfs4ksu/kernel_patches/include/linux/susfs.h ../susfs4ksu/kernel_patches/include/linux/susfs_def.h include/linux/
+          cp ../patches/susfs-glue/selinux-susfs.c drivers/kernelsu/selinux/susfs.c
+          cp ../patches/susfs-glue/selinux-susfs.h drivers/kernelsu/selinux/susfs.h
+          patch -f -p1 --fuzz=3 < ../susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch || true
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # sched.h hunk2 manual fix (reserve 8 + randomized-end fields)
+          sh = Path("include/linux/sched.h")
+          t = sh.read_text()
+          old8 = "\tANDROID_KABI_RESERVE(8);\n"
+          if old8 in t:
+              new8 = "#if defined(CONFIG_KSU_SUSFS)\n\tANDROID_KABI_USE(8, u64 susfs_last_fake_mnt_id);\n#else\n\tANDROID_KABI_RESERVE(8);\n#endif\n"
+              t = t.replace(old8, new8, 1)
+              print("[OK] sched.h reserve(8) guarded USE untuk susfs_last_fake_mnt_id")
+          if t.count("susfs_last_fake_mnt_id") < 2:
+              anchor = "\trandomized_struct_fields_end"
+              assert anchor in t, "randomized end anchor not found in sched.h"
+              add = "#if defined(CONFIG_KSU_SUSFS) && !defined(ANDROID_KABI_RESERVE)\n\tu64 susfs_task_state;\n#endif\n#if defined(CONFIG_KSU_SUSFS) && !defined(ANDROID_KABI_RESERVE)\n\tu64 susfs_last_fake_mnt_id;\n#endif\n"
+              t = t.replace(anchor, add + anchor, 1)
+              print("[OK] sched.h randomized-end fields untuk non-KABI")
+          sh.write_text(t)
+
+          # Kconfig: insert susfs options before endmenu
+          kc = Path("drivers/kernelsu/Kconfig")
+          t = kc.read_text()
+          assert "config KSU_SUSFS" not in t, "KSU_SUSFS already in Kconfig"
+          block = Path("../patches/susfs-glue/Kconfig-susfs.txt").read_text().rstrip() + "\n\n"
+          idx = t.rfind("\nendmenu")
+          assert idx > 0, "endmenu not found in Kconfig"
+          t = t[:idx] + "\n" + block + t[idx+1:]
+          kc.write_text(t)
+          print("[OK] Kconfig susfs options inserted")
+
+          # Kbuild: add selinux/susfs.o under CONFIG_KSU_SUSFS
+          kb = Path("drivers/kernelsu/Kbuild")
+          t = kb.read_text()
+          anchor = "kernelsu-objs += selinux/sepolicy.o"
+          assert anchor in t, "sepolicy.o anchor not found in Kbuild"
+          t = t.replace(anchor, anchor + "\nifeq ($(CONFIG_KSU_SUSFS),y)\nkernelsu-objs += selinux/susfs.o\nendif", 1)
+          kb.write_text(t)
+          print("[OK] Kbuild selinux/susfs.o ditambahkan")
+
+          # supercall.c: susfs include + reboot branch + susfs_init call
+          sc = Path("drivers/kernelsu/supercall/supercall.c")
+          t = sc.read_text()
+          anchor_fn = "static int reboot_handler_pre"
+          assert anchor_fn in t, "reboot_handler_pre anchor not found"
+          t = t.replace(anchor_fn, "#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs.h>\n#include \"selinux/susfs.h\"\n#endif\n\n" + anchor_fn, 1)
+          old_if = "    if (magic1 == KSU_INSTALL_MAGIC1 && magic2 == KSU_INSTALL_MAGIC2) {"
+          assert old_if in t, "install fd if anchor not found in supercall.c"
+          susfs_branch = (
+              "    if (magic1 == KSU_INSTALL_MAGIC1 && magic2 == 0xFAFAFAFA) {\n"
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "        unsigned int susfs_cmd = (unsigned int)PT_REGS_SYSCALL_PARM3(real_regs);\n"
+              "        void __user *susfs_arg = (void __user *)(unsigned long)PT_REGS_SYSCALL_PARM4(real_regs);\n"
+              "        ksu_susfs_handle_reboot(susfs_cmd, susfs_arg);\n"
+              "#endif\n"
+              "        return 0;\n"
+              "    }\n\n"
+          )
+          t = t.replace(old_if, susfs_branch + old_if, 1)
+          old_init = "void __init ksu_supercalls_init(void)\n{"
+          assert old_init in t, "ksu_supercalls_init anchor not found"
+          t = t.replace(old_init, old_init + "\n#ifdef CONFIG_KSU_SUSFS\n\tsusfs_init();\n#endif", 1)
+          sc.write_text(t)
+          print("[OK] supercall.c susfs hook + init ditambahkan")
+          PY
+          grep -n susfs_task_state include/linux/sched.h | head -4
+          grep -n KSU_SUSFS drivers/kernelsu/Kconfig | head -5
+          grep -n susfs drivers/kernelsu/Kbuild | head -5
+
       - name: Patch gen4m inetaddr notifier panic guard (foreign wlan* dev)
         run: |
           python3 - <<'PY'
@@ -3101,6 +3182,10 @@ jobs:
           scripts/config --file out/.config -e KPM
           make $COMMON_FLAGS olddefconfig
           grep -E '^CONFIG_KPM=' out/.config
+          # b86: SusFS (kernel-4.19 patchset + glue dispatch di atas)
+          scripts/config --file out/.config -e KSU_SUSFS
+          make $COMMON_FLAGS olddefconfig
+          grep -E '^CONFIG_KSU_SUSFS' out/.config | head -20
           echo "=== SELinux toggle verification ==="
           grep -E '^CONFIG_SECURITY_SELINUX(_DEVELOP|_BOOTPARAM|_BOOTPARAM_VALUE)?=' out/.config
           echo "=== Key Active Config Verification ==="
