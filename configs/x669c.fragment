@@ -257,3 +257,12 @@ CONFIG_MTK_LENS_FP5510E2AF_SUPPORT=y
 # (2026-12-12 boot test). Builtin = kernel can reach eMMC by itself.
 CONFIG_MMC_SDHCI=y
 CONFIG_MMC_SDHCI_PLTFM=y
+
+# === CPU Governors & Storage I/O Optimization (b122) ===
+# Keep schedutil default for MTK EAS/FPSGO; add ondemand & userspace for custom tuning
+CONFIG_CPU_FREQ_GOV_ONDEMAND=y
+CONFIG_CPU_FREQ_GOV_USERSPACE=y
+# Add BFQ fair-queueing I/O scheduler & blk-mq writeback throttling (anti-eMMC write stalls)
+CONFIG_IOSCHED_BFQ=y
+CONFIG_BLK_WBT=y
+CONFIG_BLK_WBT_MQ=y
