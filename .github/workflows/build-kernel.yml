@@ -3116,6 +3116,24 @@ jobs:
           ls -lh out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz
           strings out/arch/arm64/boot/Image | grep -m1 'Linux version 4.19' || true
 
+      - name: Patch KernelPatch kpimg into Image (KPM support)
+        run: |
+          set -e
+          cd kernel
+          # SukiSU-Nova KPM butuh kpimg dari fork ShirkNeko (ABI supercall v2) yang
+          # dipatch ke kernel image: bridge memanggil __arm64_sys_truncate yang hanya
+          # menjawab ABI version kalau KP sudah tertanam. CONFIG_KPM=y saja tidak cukup.
+          git clone --depth=1 https://github.com/ShirkNeko/SukiSU_KernelPatch_patch.git ../kp-fork
+          git -C ../kp-fork checkout 1c5b608916357ac86a94cc736e235db1fac4a29d
+          make -C ../kp-fork/kernel TARGET_COMPILE=aarch64-linux-gnu- CC="aarch64-linux-gnu-gcc -fno-stack-protector -fno-pic -fno-pie" LD=aarch64-linux-gnu-ld OBJCOPY=aarch64-linux-gnu-objcopy ANDROID=1 -j2
+          make -C ../kp-fork/tools LDFLAGS=-lz -j2
+          ../kp-fork/tools/kptools -p -i out/arch/arm64/boot/Image -k ../kp-fork/kernel/kpimg -s sukisu00 -o out/arch/arm64/boot/Image.kp
+          mv out/arch/arm64/boot/Image.kp out/arch/arm64/boot/Image
+          gzip -9 -c out/arch/arm64/boot/Image > out/arch/arm64/boot/Image.gz.tmp
+          mv out/arch/arm64/boot/Image.gz.tmp out/arch/arm64/boot/Image.gz
+          ../kp-fork/tools/kptools -l -i out/arch/arm64/boot/Image | head -20
+          ls -lh out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz
+
       - name: Hard CI Gate — Verify Critical X669C Hardware Drivers in Image
         run: |
           python3 - << 'PY'
