@@ -82,6 +82,33 @@ void ksu_try_umount(const char *mnt, bool check_mnt, int flags, uid_t uid)
 	path_put(&path);
 }
 
+static u32 susfs_zygote_sid_cached;
+
+bool susfs_is_current_zygote_domain(void)
+{
+	if (!susfs_zygote_sid_cached) {
+		if (security_secctx_to_secid("u:r:zygote:s0", 16,
+					     &susfs_zygote_sid_cached))
+			return false;
+	}
+	return current_sid() == susfs_zygote_sid_cached;
+}
+
+#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
+void susfs_try_umount_all(uid_t uid)
+{
+	susfs_try_umount(uid);
+	ksu_try_umount("/system", true, 0, uid);
+	ksu_try_umount("/system_ext", true, 0, uid);
+	ksu_try_umount("/vendor", true, 0, uid);
+	ksu_try_umount("/product", true, 0, uid);
+	ksu_try_umount("/odm", true, 0, uid);
+	/* loop device: cannot verify dev name, umount if mountpoint */
+	ksu_try_umount("/data/adb/modules", false, MNT_DETACH, uid);
+	ksu_try_umount("/debug_ramdisk", true, MNT_DETACH, uid);
+}
+#endif // CONFIG_KSU_SUSFS_TRY_UMOUNT
+
 /* ---------------- ksud payload layouts ---------------- */
 
 #define KSUD_PATHNAME_MAX 256

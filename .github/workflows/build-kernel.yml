@@ -2988,6 +2988,19 @@ jobs:
           t = t.replace(old_init, old_init + "\n#ifdef CONFIG_KSU_SUSFS\n\tsusfs_init();\n#endif", 1)
           sc.write_text(t)
           print("[OK] supercall.c susfs hook + init ditambahkan")
+
+          # kernel_umount.c: call susfs_try_umount_all inside the ksu_cred override block
+          ku = Path("drivers/kernelsu/feature/kernel_umount.c")
+          t = ku.read_text()
+          old_ext = "extern int path_umount(struct path *path, int flags);"
+          assert old_ext in t, "path_umount extern anchor not found in kernel_umount.c"
+          t = t.replace(old_ext, old_ext + "\n#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT\nextern void susfs_try_umount_all(uid_t uid);\n#endif", 1)
+          old_loop = "    struct mount_entry *entry;\n    down_read(&mount_list_lock);"
+          assert old_loop in t, "umount loop anchor not found in kernel_umount.c"
+          new_loop = "#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT\n    susfs_try_umount_all(new_uid);\n#endif\n    struct mount_entry *entry;\n    down_read(&mount_list_lock);"
+          t = t.replace(old_loop, new_loop, 1)
+          ku.write_text(t)
+          print("[OK] kernel_umount.c susfs_try_umount_all dihubungkan")
           PY
           grep -n susfs_task_state include/linux/sched.h | head -4
           grep -n KSU_SUSFS drivers/kernelsu/Kconfig | head -5
