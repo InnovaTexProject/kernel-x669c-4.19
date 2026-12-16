@@ -2975,7 +2975,7 @@ jobs:
           susfs_branch = (
               "    if (magic1 == KSU_INSTALL_MAGIC1 && magic2 == 0xFAFAFAFA) {\n"
               "#ifdef CONFIG_KSU_SUSFS\n"
-              "        unsigned int susfs_cmd = (unsigned int)PT_REGS_SYSCALL_PARM3(real_regs);\n"
+              "        unsigned int susfs_cmd = (unsigned int)PT_REGS_PARM3(real_regs);\n"
               "        void __user *susfs_arg = (void __user *)(unsigned long)PT_REGS_SYSCALL_PARM4(real_regs);\n"
               "        ksu_susfs_handle_reboot(susfs_cmd, susfs_arg);\n"
               "#endif\n"
