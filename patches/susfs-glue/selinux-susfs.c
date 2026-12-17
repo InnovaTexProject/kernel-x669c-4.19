@@ -76,10 +76,19 @@ void ksu_try_umount(const char *mnt, bool check_mnt, int flags, uid_t uid)
 		path_put(&path);
 		return;
 	}
+	/* NEVER unmount real stock ext4/erofs/f2fs partitions — only KSU overlay/tmpfs! */
+	if (check_mnt && path.mnt->mnt_sb && path.mnt->mnt_sb->s_type &&
+	    strcmp(path.mnt->mnt_sb->s_type->name, "overlay") != 0 &&
+	    strcmp(path.mnt->mnt_sb->s_type->name, "tmpfs") != 0) {
+		path_put(&path);
+		return;
+	}
+	/* CRITICAL FIX (b126): path_umount() ALWAYS calls dput()+mntput_no_expire()
+	 * internally. Calling path_put(&path) again here caused a kernel double-free
+	 * UAF (Oops in security_inode_getattr+0x14) whenever kernel_umount=1! */
 	err = path_umount(&path, flags);
 	if (err)
 		pr_debug("susfs: umount %s failed: %d\n", mnt, err);
-	path_put(&path);
 }
 
 bool susfs_is_current_zygote_domain(void)
