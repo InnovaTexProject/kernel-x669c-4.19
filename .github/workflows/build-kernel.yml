@@ -3402,6 +3402,81 @@ jobs:
           print("[OK] mediatek dtb list restricted to mt6765.dtb")
           PY
 
+      - name: Patch kABI-safe SYSVIPC task_struct layout & PID 1 early stdio mirror (b132)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # 1) Relocate CONFIG_SYSVIPC fields (sysvsem + sysvshm, 24 bytes) from the middle of
+          #    struct task_struct to right above randomized_struct_fields_end so fs/files/nsproxy/
+          #    signal/sighand/seccomp/ANDROID_KABI_RESERVE keep byte-identical b130 offsets.
+          sched = Path("kernel/include/linux/sched.h")
+          t = sched.read_text()
+          old_sysv = (
+              "#ifdef CONFIG_SYSVIPC\n"
+              "\tstruct sysv_sem\t\t\tsysvsem;\n"
+              "\tstruct sysv_shm\t\t\tsysvshm;\n"
+              "#endif\n"
+          )
+          assert t.count(old_sysv) == 1, f"sched.h SYSVIPC block count={t.count(old_sysv)}"
+          t = t.replace(old_sysv, "", 1)
+          anchor_end = "\trandomized_struct_fields_end\n"
+          assert t.count(anchor_end) == 1, f"sched.h randomized_struct_fields_end count={t.count(anchor_end)}"
+          t = t.replace(anchor_end, old_sysv + anchor_end, 1)
+          sched.write_text(t)
+          print("[OK] Relocated sysvsem/sysvshm to end of struct task_struct (kABI-safe vs b130)")
+
+          # 2) Mirror first 32 PID 1 stdout/stderr writes to pr_err (captured by console-ramoops)
+          #    so any early /system/bin/linker64 or /init error before InitKernelLogging() is visible.
+          rw = Path("kernel/fs/read_write.c")
+          r = rw.read_text()
+          w_anchor = "ssize_t ksys_write(unsigned int fd, const char __user *buf, size_t count)\n{\n"
+          assert r.count(w_anchor) == 1, f"read_write.c ksys_write anchor count={r.count(w_anchor)}"
+          w_hook = (
+              w_anchor +
+              "\tif (unlikely(current->pid == 1 && (fd == 1 || fd == 2) && count > 0)) {\n"
+              "\t\tstatic int init_w_cnt;\n"
+              "\t\tif (init_w_cnt < 32) {\n"
+              "\t\t\tchar kbuf[256];\n"
+              "\t\t\tsize_t n = min_t(size_t, count, sizeof(kbuf) - 1);\n"
+              "\t\t\tif (!copy_from_user(kbuf, buf, n)) {\n"
+              "\t\t\t\tkbuf[n] = '\\0';\n"
+              "\t\t\t\tpr_err(\"INIT_STDIO(fd=%u): %s\\n\", fd, kbuf);\n"
+              "\t\t\t\tinit_w_cnt++;\n"
+              "\t\t\t}\n"
+              "\t\t}\n"
+              "\t}\n"
+          )
+          r = r.replace(w_anchor, w_hook, 1)
+
+          wv_anchor = (
+              "static ssize_t do_writev(unsigned long fd, const struct iovec __user *vec,\n"
+              "\t\t\t unsigned long vlen, rwf_t flags)\n{\n"
+          )
+          assert r.count(wv_anchor) == 1, f"read_write.c do_writev anchor count={r.count(wv_anchor)}"
+          wv_hook = (
+              wv_anchor +
+              "\tif (unlikely(current->pid == 1 && (fd == 1 || fd == 2) && vlen > 0)) {\n"
+              "\t\tstatic int init_wv_cnt;\n"
+              "\t\tif (init_wv_cnt < 32) {\n"
+              "\t\t\tstruct iovec iov;\n"
+              "\t\t\tif (!copy_from_user(&iov, vec, sizeof(iov)) && iov.iov_len > 0) {\n"
+              "\t\t\t\tchar kbuf[256];\n"
+              "\t\t\t\tsize_t n = min_t(size_t, iov.iov_len, sizeof(kbuf) - 1);\n"
+              "\t\t\t\tif (!copy_from_user(kbuf, iov.iov_base, n)) {\n"
+              "\t\t\t\t\tkbuf[n] = '\\0';\n"
+              "\t\t\t\t\tpr_err(\"INIT_WRITEV(fd=%lu): %s\\n\", fd, kbuf);\n"
+              "\t\t\t\t\tinit_wv_cnt++;\n"
+              "\t\t\t\t}\n"
+              "\t\t\t}\n"
+              "\t\t}\n"
+              "\t}\n"
+          )
+          r = r.replace(wv_anchor, wv_hook, 1)
+          rw.write_text(r)
+          print("[OK] Added PID 1 early stdio mirror to fs/read_write.c")
+          PY
+
       - name: Configure kernel (boratf_defconfig + x669c.fragment)
         run: |
           cd kernel
