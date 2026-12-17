@@ -25,7 +25,7 @@ jobs:
             bc bison flex libssl-dev libelf-dev cpio xz-utils zip unzip \
             python3 gcc-aarch64-linux-gnu binutils-aarch64-linux-gnu \
             gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
-            clang lld llvm git curl ca-certificates
+            clang lld llvm git curl ca-certificates pigz
           clang --version
           ld.lld --version
 
@@ -3456,7 +3456,8 @@ jobs:
           make -C ../kp-fork/tools LDFLAGS=-lz -j2
           ../kp-fork/tools/kptools -p -i out/arch/arm64/boot/Image -k ../kp-fork/kernel/kpimg -s sukisu00 -o out/arch/arm64/boot/Image.kp
           mv out/arch/arm64/boot/Image.kp out/arch/arm64/boot/Image
-          gzip -9 -c out/arch/arm64/boot/Image > out/arch/arm64/boot/Image.gz.tmp
+          pigz -11 -n -c out/arch/arm64/boot/Image > out/arch/arm64/boot/Image.gz.tmp
+          gzip -t out/arch/arm64/boot/Image.gz.tmp
           mv out/arch/arm64/boot/Image.gz.tmp out/arch/arm64/boot/Image.gz
           ../kp-fork/tools/kptools -l -i out/arch/arm64/boot/Image | head -20
           ls -lh out/arch/arm64/boot/Image out/arch/arm64/boot/Image.gz
