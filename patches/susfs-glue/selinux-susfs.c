@@ -28,6 +28,7 @@
 #include "klog.h" // IWYU pragma: keep
 #include "manager/manager_identity.h"
 #include "objsec.h"
+#include "security.h"
 #include "selinux/selinux.h"
 #include "selinux/susfs.h"
 
@@ -52,11 +53,24 @@ static u32 ksu_domain_sid_cached;
 
 bool susfs_is_current_ksu_domain(void)
 {
+	u32 sid = 0;
+
+	/* CRITICAL FIX (b129): Before SELinux policy loads (!selinux_state.initialized),
+	 * Linux 4.19 security_context_to_sid_core() returns 0 with sid=SECINITSID_KERNEL (1).
+	 * Caching SECINITSID_KERNEL caused swapper/0 & early PID 1 init to match as KSU domain,
+	 * giving /, /dev, /proc, /sys mnt_id >= 100000 (DEFAULT_SUS_MNT_ID) -> hidden from
+	 * /proc/self/mountinfo -> AOSP SwitchRoot('/first_stage_ramdisk') lost /proc ->
+	 * ReadDefaultFstab() failed -> InitFatalReboot('bootloader') fastboot bounce! */
+	if (!selinux_state.initialized)
+		return false;
 	if (!ksu_domain_sid_cached) {
 		if (security_secctx_to_secid(KERNEL_SU_CONTEXT,
 					     strlen(KERNEL_SU_CONTEXT),
-					     &ksu_domain_sid_cached))
+					     &sid))
 			return false;
+		if (sid <= SECINITSID_NUM)
+			return false;
+		ksu_domain_sid_cached = sid;
 	}
 	return current_sid() == ksu_domain_sid_cached;
 }
