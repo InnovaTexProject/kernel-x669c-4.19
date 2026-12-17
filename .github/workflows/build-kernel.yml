@@ -3055,130 +3055,18 @@ jobs:
           sc.write_text(t)
           print("[OK] supercall.c susfs hook + init ditambahkan")
 
-          # kernel_umount.c: ALWAYS tag TASK_STRUCT_NON_ROOT_USER_APP_PROC for non-root
-          # Zygote apps BEFORE the ksu_module_mounted / ksu_kernel_umount_enabled gates
-          # (ReZygisk sets kernel_umount=0 at boot, which otherwise left all SusFS hooks
-          # inactive for user apps!), and wire susfs_try_umount_all inside umount loop.
+          # kernel_umount.c: call susfs_try_umount_all inside the ksu_cred override block
           ku = Path("drivers/kernelsu/feature/kernel_umount.c")
           t = ku.read_text()
-          old_inc = "#include <linux/types.h>"
-          assert old_inc in t, "types.h include anchor not found in kernel_umount.c"
-          t = t.replace(old_inc, old_inc + "\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif", 1)
           old_ext = "extern int path_umount(struct path *path, int flags);"
           assert old_ext in t, "path_umount extern anchor not found in kernel_umount.c"
           t = t.replace(old_ext, old_ext + "\n#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT\nextern void susfs_try_umount_all(uid_t uid);\n#endif", 1)
-          old_fn = "int ksu_handle_umount(uid_t old_uid, uid_t new_uid)\n{"
-          assert old_fn in t, "ksu_handle_umount anchor not found in kernel_umount.c"
-          tag_block = (
-              "int ksu_handle_umount(uid_t old_uid, uid_t new_uid)\n"
-              "{\n"
-              "#ifdef CONFIG_KSU_SUSFS\n"
-              "    if ((is_appuid(new_uid) || new_uid == WEBVIEW_ZYGOTE_UID || is_isolated_process(new_uid)) &&\n"
-              "        (ksu_uid_should_umount(new_uid) || is_isolated_process(new_uid)) &&\n"
-              "        is_zygote(current_cred())) {\n"
-              "        current->susfs_task_state |= TASK_STRUCT_NON_ROOT_USER_APP_PROC;\n"
-              "    }\n"
-              "#endif"
-          )
-          t = t.replace(old_fn, tag_block, 1)
           old_loop = "    struct mount_entry *entry;\n    down_read(&mount_list_lock);"
           assert old_loop in t, "umount loop anchor not found in kernel_umount.c"
           new_loop = "#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT\n    susfs_try_umount_all(new_uid);\n#endif\n    struct mount_entry *entry;\n    down_read(&mount_list_lock);"
           t = t.replace(old_loop, new_loop, 1)
           ku.write_text(t)
-          print("[OK] kernel_umount.c TASK_STRUCT_NON_ROOT_USER_APP_PROC + susfs_try_umount_all wired")
-
-          # fs/susfs.c: pre-initialize stock Infinix X669C uname from boot (overridable via ksud)
-          sf = Path("fs/susfs.c")
-          t = sf.read_text()
-          old_un = "static void susfs_my_uname_init(void) {\n\tmemset(&my_uname, 0, sizeof(my_uname));\n}"
-          assert old_un in t, "susfs_my_uname_init anchor not found in fs/susfs.c"
-          new_un = (
-              "static void susfs_my_uname_init(void) {\n"
-              "\tmemset(&my_uname, 0, sizeof(my_uname));\n"
-              "\tstrncpy(my_uname.release, \"4.19.191-g73652ee8eb82\", __NEW_UTS_LEN);\n"
-              "\tstrncpy(my_uname.version, \"#1 SMP PREEMPT Tue Apr 18 11:09:39 CST 2023\", __NEW_UTS_LEN);\n"
-              "}"
-          )
-          sf.write_text(t.replace(old_un, new_un, 1))
-          print("[OK] fs/susfs.c pre-initialized stock X669C uname (4.19.191-g73652ee8eb82)")
-
-          # fs/proc/version.c: sync /proc/version with susfs_spoof_uname() so uname & /proc/version match 100%
-          pv = Path("fs/proc/version.c")
-          t = pv.read_text()
-          old_pv_inc = "#include <linux/utsname.h>"
-          assert old_pv_inc in t, "utsname.h anchor not found in fs/proc/version.c"
-          t = t.replace(old_pv_inc, old_pv_inc + "\n#include <linux/string.h>\n#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME\n#include <linux/susfs.h>\n#endif", 1)
-          old_pv_show = (
-              "\tseq_printf(m, linux_proc_banner,\n"
-              "\t\tutsname()->sysname,\n"
-              "\t\tutsname()->release,\n"
-              "\t\tutsname()->version);"
-          )
-          assert old_pv_show in t, "version_proc_show anchor not found in fs/proc/version.c"
-          new_pv_show = (
-              "#ifdef CONFIG_KSU_SUSFS_SPOOF_UNAME\n"
-              "\t{\n"
-              "\t\tstruct new_utsname tmp;\n"
-              "\t\tmemcpy(&tmp, utsname(), sizeof(tmp));\n"
-              "\t\tsusfs_spoof_uname(&tmp);\n"
-              "\t\tseq_printf(m, linux_proc_banner, tmp.sysname, tmp.release, tmp.version);\n"
-              "\t}\n"
-              "#else\n"
-              "\tseq_printf(m, linux_proc_banner,\n"
-              "\t\tutsname()->sysname,\n"
-              "\t\tutsname()->release,\n"
-              "\t\tutsname()->version);\n"
-              "#endif"
-          )
-          pv.write_text(t.replace(old_pv_show, new_pv_show, 1))
-          print("[OK] fs/proc/version.c synced with susfs_spoof_uname()")
-
-          # fs/proc/cmdline.c: built-in stealth sanitizer for unprivileged user apps (uid >= 10000)
-          pc = Path("fs/proc/cmdline.c")
-          t = pc.read_text()
-          old_pc_inc = "#include <linux/seq_file.h>"
-          assert old_pc_inc in t, "seq_file.h anchor not found in fs/proc/cmdline.c"
-          pc_helper = (
-              "#include <linux/seq_file.h>\n"
-              "#include <linux/cred.h>\n"
-              "#include <linux/slab.h>\n"
-              "#include <linux/string.h>\n\n"
-              "static void x669c_replace_sub(char *buf, const char *old, const char *rep)\n"
-              "{\n"
-              "\tsize_t olen = strlen(old);\n"
-              "\tsize_t rlen = strlen(rep);\n"
-              "\tchar *p;\n\n"
-              "\tif (rlen > olen)\n"
-              "\t\treturn;\n"
-              "\twhile ((p = strstr(buf, old)) != NULL) {\n"
-              "\t\tmemcpy(p, rep, rlen);\n"
-              "\t\tif (rlen < olen)\n"
-              "\t\t\tmemmove(p + rlen, p + olen, strlen(p + olen) + 1);\n"
-              "\t}\n"
-              "}"
-          )
-          t = t.replace(old_pc_inc, pc_helper, 1)
-          old_pc_puts = "\tseq_puts(m, saved_command_line);"
-          assert old_pc_puts in t, "saved_command_line anchor not found in fs/proc/cmdline.c"
-          new_pc_puts = (
-              "\tif (current_uid().val >= 10000) {\n"
-              "\t\tchar *san = kstrdup(saved_command_line, GFP_KERNEL);\n"
-              "\t\tif (san) {\n"
-              "\t\t\tx669c_replace_sub(san, \"androidboot.verifiedbootstate=orange\", \"androidboot.verifiedbootstate=green\");\n"
-              "\t\t\tx669c_replace_sub(san, \"androidboot.vbmeta.device_state=unlocked\", \"androidboot.vbmeta.device_state=locked\");\n"
-              "\t\t\tx669c_replace_sub(san, \"androidboot.flash.locked=0\", \"androidboot.flash.locked=1\");\n"
-              "\t\t\tx669c_replace_sub(san, \" buildvariant=eng\", \"\");\n"
-              "\t\t\tseq_puts(m, san);\n"
-              "\t\t\tkfree(san);\n"
-              "\t\t\tseq_putc(m, '\\n');\n"
-              "\t\t\treturn 0;\n"
-              "\t\t}\n"
-              "\t}\n"
-              "\tseq_puts(m, saved_command_line);"
-          )
-          pc.write_text(t.replace(old_pc_puts, new_pc_puts, 1))
-          print("[OK] fs/proc/cmdline.c built-in user-app stealth sanitizer added")
+          print("[OK] kernel_umount.c susfs_try_umount_all dihubungkan")
           PY
           grep -n susfs_task_state include/linux/sched.h | head -4
           grep -n KSU_SUSFS drivers/kernelsu/Kconfig | head -5
@@ -3373,10 +3261,10 @@ jobs:
           scripts/config --file out/.config -e KPM
           make $COMMON_FLAGS olddefconfig
           grep -E '^CONFIG_KPM=' out/.config
-          # b124: SusFS stealth mode — overlayfs spoof ON, kernel dmesg log OFF, /proc/config.gz OFF
-          scripts/config --file out/.config -e KSU_SUSFS -e KSU_SUSFS_SUS_OVERLAYFS -d KSU_SUSFS_ENABLE_LOG -d IKCONFIG_PROC -d IKCONFIG
+          # b125: Clean normal stable SusFS (no SUS_OVERLAYFS, silent dmesg log)
+          scripts/config --file out/.config -e KSU_SUSFS -d KSU_SUSFS_SUS_OVERLAYFS -d KSU_SUSFS_ENABLE_LOG
           make $COMMON_FLAGS olddefconfig
-          grep -E '^CONFIG_KSU_SUSFS|^CONFIG_IKCONFIG' out/.config | head -25
+          grep -E '^CONFIG_KSU_SUSFS' out/.config | head -20
           echo "=== SELinux toggle verification ==="
           grep -E '^CONFIG_SECURITY_SELINUX(_DEVELOP|_BOOTPARAM|_BOOTPARAM_VALUE)?=' out/.config
           echo "=== Key Active Config Verification ==="

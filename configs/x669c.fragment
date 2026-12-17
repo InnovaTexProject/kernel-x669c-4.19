@@ -2,8 +2,8 @@
 # Linux 4.19.325 LTS (CIP SLTS v4.19-st20) + Trustonic TEE 500 + KernelSU-Next + Kali NetHunter + Performance Suite
 CONFIG_LOCALVERSION="-g73652ee8eb82"
 # CONFIG_LOCALVERSION_AUTO is not set
-# CONFIG_IKCONFIG is not set
-# CONFIG_IKCONFIG_PROC is not set
+CONFIG_IKCONFIG=y
+CONFIG_IKCONFIG_PROC=y
 
 # === Diagnostics & Crash Tracing (KALLSYMS + PSTORE RAMOOPS, slim for 32 MiB OFOX boot_a) ===
 CONFIG_KALLSYMS=y

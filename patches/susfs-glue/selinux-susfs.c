@@ -82,17 +82,11 @@ void ksu_try_umount(const char *mnt, bool check_mnt, int flags, uid_t uid)
 	path_put(&path);
 }
 
-static u32 susfs_zygote_sid_cached;
-
 bool susfs_is_current_zygote_domain(void)
 {
-	if (!susfs_zygote_sid_cached) {
-		if (security_secctx_to_secid("u:r:zygote:s0",
-					     strlen("u:r:zygote:s0"),
-					     &susfs_zygote_sid_cached))
-			return false;
-	}
-	return current_sid() == susfs_zygote_sid_cached;
+	/* Keep disabled in b125 normal build so SusFS v1.5.5 fs/namespace.c does not
+	 * reorder Zygote mnt_id / susfs_last_fake_mnt_id (avoids freeze on 4.19 MTK). */
+	return false;
 }
 
 #ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
@@ -382,34 +376,6 @@ int ksu_susfs_handle_reboot(unsigned int cmd, void __user *arg)
 		int err = susfs_set_cmdline_or_bootconfig((char __user *)arg);
 
 		susfs_put_err(arg, KSUD_CMDLINE_MAX + sizeof(int), err);
-		return 0;
-	}
-#endif
-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
-	case CMD_SUSFS_ADD_SUS_MOUNT: {
-		struct st_susfs_sus_mount k;
-		int err;
-
-		if (copy_from_user(&k, arg, sizeof(k)))
-			return 0;
-		susfs_force_nul(k.target_pathname, sizeof(k.target_pathname));
-		err = susfs_call_with_kernel_buf(
-			(susfs_fn_t)susfs_add_sus_mount, &k);
-		susfs_put_err(arg, sizeof(k) + sizeof(int), err);
-		return 0;
-	}
-#endif
-#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT
-	case CMD_SUSFS_ADD_TRY_UMOUNT: {
-		struct st_susfs_try_umount k;
-		int err;
-
-		if (copy_from_user(&k, arg, sizeof(k)))
-			return 0;
-		susfs_force_nul(k.target_pathname, sizeof(k.target_pathname));
-		err = susfs_call_with_kernel_buf(
-			(susfs_fn_t)susfs_add_try_umount, &k);
-		susfs_put_err(arg, sizeof(k) + sizeof(int), err);
 		return 0;
 	}
 #endif
