@@ -3133,6 +3133,169 @@ jobs:
           print("[OK] Patched bq24158_pinctrl_deinit NULL guard")
           PY
 
+      - name: Patch Hardware 150% Display Saturation (DISP_CCORR0) & Full NetHunter mac80211 Injection (b127)
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # 1. Hardware 150% Display Saturation via MediaTek DISP_CCORR0 (0% GPU/CPU cost!)
+          #    Exposes /sys/kernel/innovatex/saturation (0..200, default 150)
+          gp = Path("kernel/drivers/misc/mediatek/video/common/corr10/ddp_gamma.c")
+          t = gp.read_text()
+
+          old_inc = "#include <linux/mutex.h>"
+          assert old_inc in t, "ddp_gamma.c mutex.h anchor not found"
+          t = t.replace(
+              old_inc,
+              "#include <linux/mutex.h>\n#include <linux/kobject.h>\n#include <linux/sysfs.h>\n#include <linux/init.h>",
+              1,
+          )
+
+          old_mat = "static struct DISP_CCORR_COEF_T g_multiply_matrix_coef;"
+          assert old_mat in t, "ddp_gamma.c g_multiply_matrix_coef anchor not found"
+          sat_defs = (
+              "static struct DISP_CCORR_COEF_T g_multiply_matrix_coef;\n"
+              "static int g_innovatex_sat = 150;\n"
+              "static int g_innovatex_sat_matrix[3][3] = {\n"
+              "\t{ 1427, -366,  -37 },\n"
+              "\t{ -109, 1170,  -37 },\n"
+              "\t{ -109, -366, 1499 }\n"
+              "};\n"
+              "static struct DISP_CCORR_COEF_T g_innovatex_id_ccorr = {\n"
+              "\t.hw_id = DISP_CCORR0,\n"
+              "\t.coef = {\n"
+              "\t\t{ 1024, 0, 0 },\n"
+              "\t\t{ 0, 1024, 0 },\n"
+              "\t\t{ 0, 0, 1024 }\n"
+              "\t}\n"
+              "};\n\n"
+              "static void innovatex_update_sat_matrix(int sat)\n"
+              "{\n"
+              "\tint one_minus_s = 100 - sat;\n"
+              "\tint sr = (one_minus_s * 218) / 100;\n"
+              "\tint sg = (one_minus_s * 732) / 100;\n"
+              "\tint sb = (one_minus_s * 74) / 100;\n"
+              "\tint s_diag = (sat * 1024) / 100;\n\n"
+              "\tg_innovatex_sat_matrix[0][0] = sr + s_diag;\n"
+              "\tg_innovatex_sat_matrix[0][1] = sg;\n"
+              "\tg_innovatex_sat_matrix[0][2] = sb;\n"
+              "\tg_innovatex_sat_matrix[1][0] = sr;\n"
+              "\tg_innovatex_sat_matrix[1][1] = sg + s_diag;\n"
+              "\tg_innovatex_sat_matrix[1][2] = sb;\n"
+              "\tg_innovatex_sat_matrix[2][0] = sr;\n"
+              "\tg_innovatex_sat_matrix[2][1] = sg;\n"
+              "\tg_innovatex_sat_matrix[2][2] = sb + s_diag;\n"
+              "}"
+          )
+          t = t.replace(old_mat, sat_defs, 1)
+
+          old_wr = (
+              "\tccorr = g_disp_ccorr_coef[id];\n"
+              "\tif (ccorr == NULL) {\n"
+              "\t\tCCORR_DBG(\"[%d] not initialized\\n\", id);\n"
+              "\t\tret = -EFAULT;\n"
+              "\t\tgoto ccorr_write_coef_unlock;\n"
+              "\t}\n"
+              "\n"
+              "\tif (id == 0) {\n"
+              "\t\tmultiply_matrix = &g_multiply_matrix_coef;\n"
+              "\t\tdisp_ccorr_multiply_3x3(ccorr->coef, g_ccorr_color_matrix,\n"
+              "\t\t\ttemp_matrix);\n"
+              "\t\tdisp_ccorr_multiply_3x3(temp_matrix, g_rgb_matrix,\n"
+              "\t\t\tmultiply_matrix->coef);\n"
+              "\t\tccorr = multiply_matrix;\n"
+              "\t}"
+          )
+          assert old_wr in t, "ddp_gamma.c disp_ccorr_write_coef_reg anchor not found"
+          new_wr = (
+              "\tccorr = g_disp_ccorr_coef[id];\n"
+              "\tif (ccorr == NULL) {\n"
+              "\t\tif (id == 0) {\n"
+              "\t\t\tccorr = &g_innovatex_id_ccorr;\n"
+              "\t\t} else {\n"
+              "\t\t\tCCORR_DBG(\"[%d] not initialized\\n\", id);\n"
+              "\t\t\tret = -EFAULT;\n"
+              "\t\t\tgoto ccorr_write_coef_unlock;\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\n"
+              "\tif (id == 0) {\n"
+              "\t\tunsigned int temp_matrix2[3][3];\n"
+              "\n"
+              "\t\tmultiply_matrix = &g_multiply_matrix_coef;\n"
+              "\t\tdisp_ccorr_multiply_3x3(ccorr->coef, g_ccorr_color_matrix,\n"
+              "\t\t\ttemp_matrix);\n"
+              "\t\tdisp_ccorr_multiply_3x3(temp_matrix, g_rgb_matrix,\n"
+              "\t\t\ttemp_matrix2);\n"
+              "\t\tdisp_ccorr_multiply_3x3(temp_matrix2, g_innovatex_sat_matrix,\n"
+              "\t\t\tmultiply_matrix->coef);\n"
+              "\t\tccorr = multiply_matrix;\n"
+              "\t}"
+          )
+          t = t.replace(old_wr, new_wr, 1)
+
+          sysfs_tail = (
+              "\n/* InnovaTex Hardware Saturation sysfs: /sys/kernel/innovatex/saturation (0..200, default 150) */\n"
+              "static struct kobject *innovatex_kobj;\n\n"
+              "static ssize_t innovatex_sat_show(struct kobject *kobj,\n"
+              "\tstruct kobj_attribute *attr, char *buf)\n"
+              "{\n"
+              "\treturn scnprintf(buf, PAGE_SIZE, \"%d\\n\", g_innovatex_sat);\n"
+              "}\n\n"
+              "static ssize_t innovatex_sat_store(struct kobject *kobj,\n"
+              "\tstruct kobj_attribute *attr, const char *buf, size_t count)\n"
+              "{\n"
+              "\tint val = 150;\n\n"
+              "\tif (kstrtoint(buf, 10, &val))\n"
+              "\t\treturn -EINVAL;\n"
+              "\tif (val < 0)\n"
+              "\t\tval = 0;\n"
+              "\tif (val > 200)\n"
+              "\t\tval = 200;\n\n"
+              "\tmutex_lock(&g_gamma_global_lock);\n"
+              "\tg_innovatex_sat = val;\n"
+              "\tinnovatex_update_sat_matrix(val);\n"
+              "\tmutex_unlock(&g_gamma_global_lock);\n"
+              "\tdisp_ccorr_trigger_refresh(DISP_CCORR0);\n"
+              "\tpr_info(\"innovatex_sat: hardware DISP_CCORR0 saturation=%d%%\\n\", val);\n"
+              "\treturn count;\n"
+              "}\n\n"
+              "static struct kobj_attribute innovatex_sat_attr =\n"
+              "\t__ATTR(saturation, 0664, innovatex_sat_show, innovatex_sat_store);\n\n"
+              "static int __init innovatex_display_sysfs_init(void)\n"
+              "{\n"
+              "\tinnovatex_kobj = kobject_create_and_add(\"innovatex\", kernel_kobj);\n"
+              "\tif (!innovatex_kobj)\n"
+              "\t\treturn -ENOMEM;\n"
+              "\tif (sysfs_create_file(innovatex_kobj, &innovatex_sat_attr.attr))\n"
+              "\t\tpr_err(\"innovatex_sat: failed to create sysfs node\\n\");\n"
+              "\treturn 0;\n"
+              "}\n"
+              "late_initcall(innovatex_display_sysfs_init);\n"
+          )
+          t = t + sysfs_tail
+          gp.write_text(t)
+          print("[OK] Patched DISP_CCORR0 hardware 150% saturation + /sys/kernel/innovatex/saturation")
+
+          # 2. Official Kali NetHunter mac80211 Wi-Fi Packet Injection patch (net/mac80211/tx.c)
+          txp = Path("kernel/net/mac80211/tx.c")
+          tx = txp.read_text()
+          old_inj = (
+              "\tif (!cfg80211_reg_can_beacon(local->hw.wiphy, chandef,\n"
+              "\t\t\t\t     sdata->vif.type))\n"
+              "\t\tgoto fail_rcu;"
+          )
+          assert old_inj in tx, "net/mac80211/tx.c injection anchor not found"
+          new_inj = (
+              "\t/* Kali NetHunter mac80211 injection patch: allow monitor TX across all channels */\n"
+              "\tif (0 && !cfg80211_reg_can_beacon(local->hw.wiphy, chandef,\n"
+              "\t\t\t\t     sdata->vif.type))\n"
+              "\t\tgoto fail_rcu;"
+          )
+          txp.write_text(tx.replace(old_inj, new_inj, 1))
+          print("[OK] Patched net/mac80211/tx.c for unrestricted Kali NetHunter packet injection")
+          PY
+
       - name: Patch FT8057 gesture double-tap to KEY_POWER (DT2W on AOSP/GSI)
         run: |
           python3 - <<'PY'
@@ -3330,6 +3493,7 @@ jobs:
               b"mobicore-user",
               b"mtk_charger",
               b"X669C mtk_battery",
+              b"innovatex_sat",
               b"rt2870.bin",
               b"kernelsu",
               b"Crowning manager",
