@@ -192,7 +192,9 @@ CONFIG_IP_NF_TARGET_TTL=y
 CONFIG_IP6_NF_TARGET_HL=y
 CONFIG_BRIDGE=y
 CONFIG_VLAN_8021Q=y
-CONFIG_CIFS=y
+# CIFS selects CRYPTO_MD4 which violates Android 12 VINTF matrix 6 (triggers "internal problem" popup); use userspace smbclient/rclone instead
+# CONFIG_CIFS is not set
+# CONFIG_CRYPTO_MD4 is not set
 CONFIG_SQUASHFS=y
 CONFIG_SQUASHFS_XZ=y
 CONFIG_PPP=y
