@@ -3063,6 +3063,20 @@ jobs:
           assert "susfs_last_fake_mnt_id" not in _chk, f"susfs_last_fake_mnt_id masih ada di sched.h: {[l for l in _chk.splitlines() if 'susfs_last_fake_mnt_id' in l][:4]}"
           print("[OK] sched.h layout task_struct kembali stok persis (fix brick b121-b134)")
 
+          # VFS call sites membaca field yang sudah dihapus: ganti tes bit-nya
+          # dengan konstanta false (cabang SusFS task-state mati total, layout utuh).
+          _n = 0
+          _files = 0
+          for _f in Path(".").rglob("*.c"):
+              _t = _f.read_text(errors="ignore")
+              _c = _t.count("current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC")
+              if _c:
+                  _f.write_text(_t.replace("current->susfs_task_state & TASK_STRUCT_NON_ROOT_USER_APP_PROC", "0"))
+                  _n += _c
+                  _files += 1
+          print(f"[OK] VFS task-state checks dinetralkan: {_n} referensi di {_files} file")
+          assert _n > 0, "tidak ada referensi task-state yang dinetralkan!"
+
           # Kconfig: insert susfs options before endmenu
           kc = Path("drivers/kernelsu/Kconfig")
           t = kc.read_text()
