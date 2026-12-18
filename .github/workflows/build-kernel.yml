@@ -3033,13 +3033,34 @@ jobs:
           if old_use in t:
               t = t.replace(old_use, "\tANDROID_KABI_RESERVE(8);\n", 1)
               print("[REVERT] sched.h KABI_USE(8) dikembalikan ke RESERVE(8)")
+          import re as _re
+          # Bentuk persis dari patchset: KABI_USE(6, u64 susfs_task_state) di cabang
+          # __GENKSYMS__ + deklarasi polos di cabang #else. Kembalikan keduanya ke
+          # RESERVE(6) murni / hapus deklarasi polosnya.
+          old6 = "#if defined(CONFIG_KSU_SUSFS)\n\tANDROID_KABI_USE(6, u64 susfs_task_state);\n#else\n\tANDROID_KABI_RESERVE(6);\n#endif // #if defined(CONFIG_KSU_SUSFS)\n"
+          if old6 in t:
+              t = t.replace(old6, "\tANDROID_KABI_RESERVE(6);\n", 1)
+              print("[REVERT] sched.h KABI_USE(6) dikembalikan ke RESERVE(6)")
+          oldbare = "#if defined(CONFIG_KSU_SUSFS)\n\tu64 susfs_task_state;\n#endif\n"
+          if oldbare in t:
+              t = t.replace(oldbare, "", 1)
+              print("[REVERT] sched.h deklarasi polos susfs_task_state dihapus")
           for fld in ("susfs_task_state", "susfs_last_fake_mnt_id"):
-              frag = f"#if defined(CONFIG_KSU_SUSFS) && !defined(ANDROID_KABI_RESERVE)\n\tu64 {fld};\n#endif\n"
-              if frag in t:
-                  t = t.replace(frag, "", 1)
-                  print(f"[REVERT] sched.h field {fld} dihapus")
+              pat = _re.compile(
+                  r"#if[^\\n]*CONFIG_KSU_SUSFS[^\\n]*\\n\\s*u64 " + fld + r";\\s*\\n#endif[^\\n]*\\n")
+              t2, n = pat.subn("", t)
+              if n:
+                  t = t2
+                  print(f"[REVERT] sched.h guarded field {fld} dihapus x{n}")
+              pat2 = _re.compile(r"\\bu64 " + fld + r";")
+              t2, n2 = pat2.subn("", t)
+              if n2:
+                  t = t2
+                  print(f"[REVERT] sched.h bare field {fld} dihapus x{n2}")
           sh.write_text(t)
-          assert "susfs_task_state" not in sh.read_text() and "susfs_last_fake_mnt_id" not in sh.read_text(), "susfs task fields masih ada!"
+          _chk = sh.read_text()
+          assert "susfs_task_state" not in _chk, f"susfs_task_state masih ada di sched.h: {[l for l in _chk.splitlines() if 'susfs_task_state' in l][:4]}"
+          assert "susfs_last_fake_mnt_id" not in _chk, f"susfs_last_fake_mnt_id masih ada di sched.h: {[l for l in _chk.splitlines() if 'susfs_last_fake_mnt_id' in l][:4]}"
           print("[OK] sched.h layout task_struct kembali stok persis (fix brick b121-b134)")
 
           # Kconfig: insert susfs options before endmenu
