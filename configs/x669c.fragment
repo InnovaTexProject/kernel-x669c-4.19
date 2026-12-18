@@ -243,9 +243,8 @@ CONFIG_UDF_FS=y
 CONFIG_NTFS_FS=y
 CONFIG_NTFS_RW=y
 
-# === Chroot / Pentest Networking Core (SYSVIPC ON for native Arch fakeroot & X11 MIT-SHM) ===
-CONFIG_SYSVIPC=y
-CONFIG_SYSVIPC_SYSCTL=y
+# === Chroot / Pentest Networking Core (SYSVIPC OFF - stock value; on = early boot panic since b131) ===
+# CONFIG_SYSVIPC is not set
 CONFIG_HID_SONY=y
 CONFIG_SONY_FF=y
 CONFIG_XFRM_MIGRATE=y
