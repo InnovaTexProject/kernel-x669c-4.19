@@ -3077,6 +3077,56 @@ jobs:
           print(f"[OK] VFS task-state checks dinetralkan: {_n} referensi di {_files} file")
           assert _n > 0, "tidak ada referensi task-state yang dinetralkan!"
 
+          # fs/namespace.c: tiga blok fake-mnt_id SusFS membaca field yang sudah
+          # dihapus. Blok-blok ini self-contained (hanya mengacak mnt_id untuk
+          # mountinfo zygote) dan aman dibuang utuh; logika mount stok utuh.
+          _ns = Path("fs/namespace.c")
+          _t = _ns.read_text(errors="ignore")
+          _o = _t
+          _t = _t.replace(
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+              "\t// If caller process is zygote, then it is a normal mount, so we just reorder the mnt_id\n"
+              "\tif (susfs_is_current_zygote_domain()) {\n"
+              "\t\tmnt->mnt.susfs_mnt_id_backup = mnt->mnt_id;\n"
+              "\t\tmnt->mnt_id = current->susfs_last_fake_mnt_id++;\n"
+              "\t}\n"
+              "#endif\n\n", "")
+          _t = _t.replace(
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+              "\t// If caller process is zygote and not doing unshare, so we just reorder the mnt_id\n"
+              "\tif (likely(is_current_zygote_domain) && !(flag & CL_ZYGOTE_COPY_MNT_NS)) {\n"
+              "\t\tmnt->mnt.susfs_mnt_id_backup = mnt->mnt_id;\n"
+              "\t\tmnt->mnt_id = current->susfs_last_fake_mnt_id++;\n"
+              "\t}\n"
+              "#endif\n\n", "")
+          _t = _t.replace(
+              "#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT\n"
+              "\t// current->susfs_last_fake_mnt_id -> to record last valid fake mnt_id to zygote pid\n"
+              "\t// q->mnt.susfs_mnt_id_backup -> original mnt_id\n"
+              "\t// q->mnt_id -> will be modified to the fake mnt_id\n"
+              "\n"
+              "\t// Here We are only interested in processes of which original mnt namespace belongs to zygote \n"
+              "\t// Also we just make use of existing 'q' mount pointer, no need to delcare extra mount pointer\n"
+              "\tif (is_zygote_pid) {\n"
+              "\t\tlast_entry_mnt_id = list_first_entry(&new_ns->list, struct mount, mnt_list)->mnt_id;\n"
+              "\t\tlist_for_each_entry(q, &new_ns->list, mnt_list) {\n"
+              "\t\t\tif (unlikely(q->mnt_id >= DEFAULT_SUS_MNT_ID)) {\n"
+              "\t\t\t\tcontinue;\n"
+              "\t\t\t}\n"
+              "\t\t\tq->mnt.susfs_mnt_id_backup = q->mnt_id;\n"
+              "\t\t\tq->mnt_id = last_entry_mnt_id++;\n"
+              "\t\t}\n"
+              "\t}\n"
+              "\t// Assign the 'last_entry_mnt_id' to 'current->susfs_last_fake_mnt_id' for later use.\n"
+              "\t// should be fine here assuming zygote is forking/unsharing app in one single thread.\n"
+              "\t// Or should we put a lock here?\n"
+              "\tcurrent->susfs_last_fake_mnt_id = last_entry_mnt_id;\n"
+              "#endif\n\n", "")
+          if _t != _o:
+              _ns.write_text(_t)
+              print("[OK] fs/namespace.c blok fake-mnt_id susfs dibuang")
+          assert "susfs_last_fake_mnt_id" not in _ns.read_text(errors="ignore"), "fake-mnt refs masih ada di namespace.c!"
+
           # Kconfig: insert susfs options before endmenu
           kc = Path("drivers/kernelsu/Kconfig")
           t = kc.read_text()
