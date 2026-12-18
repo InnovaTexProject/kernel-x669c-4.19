@@ -2639,6 +2639,36 @@ jobs:
           al.write_text(t.replace(anchor, shim, 1))
           print("[OK] allowlist.c TWA_RESUME + sched/task.h + fallthrough shim untuk 4.19")
           PY
+          # supercall dispatch: alias encoding ioctl lama (Hybrid Mount 6.2.6 memakai
+          # 0x80004b66 = _IOC_READ shim, sedangkan v3 mendaftarkan _IOC_READ penuh).
+          # Tambahkan alias untuk GET_FULL_VERSION/HOOK_TYPE lama agar binary lama tidak ditolak.
+          python3 - <<'PY'
+          from pathlib import Path
+          dp2 = Path("drivers/kernelsu/supercall/dispatch.c")
+          t = dp2.read_text()
+          anchor = "long ksu_supercall_handle_ioctl"
+          assert anchor in t, "supercall handler anchor not found in dispatch.c"
+          alias_fn = (
+              "/* Legacy ioctl aliases: Hybrid Mount 6.2.6 packs GET_FULL_VERSION/HOOK_TYPE\n"
+              " * with a short _IOC_READ shim (0x80004b66 / 0x80004b67) instead of the full\n"
+              " * _IOC_READ encoding registered in v3. Map them onto the same handlers. */\n"
+              "#define KSU_IOCTL_GET_FULL_VERSION_LEGACY 0x80004b66u\n"
+              "#define KSU_IOCTL_HOOK_TYPE_LEGACY 0x80004b67u\n\n"
+          )
+          t = t.replace(anchor, alias_fn + anchor, 1)
+          old_switch = "    for (i = 0; ksu_ioctl_handlers[i].handler; i++) {"
+          assert old_switch in t, "handler loop anchor not found in dispatch.c"
+          new_switch = (
+              "    if (cmd == KSU_IOCTL_GET_FULL_VERSION_LEGACY)\n"
+              "        cmd = KSU_IOCTL_GET_FULL_VERSION;\n"
+              "    else if (cmd == KSU_IOCTL_HOOK_TYPE_LEGACY)\n"
+              "        cmd = KSU_IOCTL_HOOK_TYPE;\n\n"
+              + old_switch
+          )
+          t = t.replace(old_switch, new_switch, 1)
+          dp2.write_text(t)
+          print("[OK] dispatch.c legacy ioctl aliases (0x80004b66/67) ditambahkan")
+          PY
           # supercall.c: TWA_RESUME juga dipakai di sini, definisi 4.19 belum ada
           python3 - <<'PY'
           from pathlib import Path
