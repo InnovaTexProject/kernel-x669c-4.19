@@ -3024,21 +3024,23 @@ jobs:
           python3 - <<'PY'
           from pathlib import Path
 
-          # sched.h hunk2 manual fix (reserve 8 + randomized-end fields)
+          # sched.h: patchset SusFS menambah 2 field u64 ke task_struct yang MENGUBAH
+          # layout vs modul vendor terkompilasi (b121-b134 panic 0.24s, bogus ptr).
+          # Fix permanen: kembalikan layout stok persis, buang kedua field itu.
           sh = Path("include/linux/sched.h")
           t = sh.read_text()
-          old8 = "\tANDROID_KABI_RESERVE(8);\n"
-          if old8 in t:
-              new8 = "#if defined(CONFIG_KSU_SUSFS)\n\tANDROID_KABI_USE(8, u64 susfs_last_fake_mnt_id);\n#else\n\tANDROID_KABI_RESERVE(8);\n#endif\n"
-              t = t.replace(old8, new8, 1)
-              print("[OK] sched.h reserve(8) guarded USE untuk susfs_last_fake_mnt_id")
-          if t.count("susfs_last_fake_mnt_id") < 2:
-              anchor = "\trandomized_struct_fields_end"
-              assert anchor in t, "randomized end anchor not found in sched.h"
-              add = "#if defined(CONFIG_KSU_SUSFS) && !defined(ANDROID_KABI_RESERVE)\n\tu64 susfs_task_state;\n#endif\n#if defined(CONFIG_KSU_SUSFS) && !defined(ANDROID_KABI_RESERVE)\n\tu64 susfs_last_fake_mnt_id;\n#endif\n"
-              t = t.replace(anchor, add + anchor, 1)
-              print("[OK] sched.h randomized-end fields untuk non-KABI")
+          old_use = "#if defined(CONFIG_KSU_SUSFS)\n\tANDROID_KABI_USE(8, u64 susfs_last_fake_mnt_id);\n#else\n\tANDROID_KABI_RESERVE(8);\n#endif\n"
+          if old_use in t:
+              t = t.replace(old_use, "\tANDROID_KABI_RESERVE(8);\n", 1)
+              print("[REVERT] sched.h KABI_USE(8) dikembalikan ke RESERVE(8)")
+          for fld in ("susfs_task_state", "susfs_last_fake_mnt_id"):
+              frag = f"#if defined(CONFIG_KSU_SUSFS) && !defined(ANDROID_KABI_RESERVE)\n\tu64 {fld};\n#endif\n"
+              if frag in t:
+                  t = t.replace(frag, "", 1)
+                  print(f"[REVERT] sched.h field {fld} dihapus")
           sh.write_text(t)
+          assert "susfs_task_state" not in sh.read_text() and "susfs_last_fake_mnt_id" not in sh.read_text(), "susfs task fields masih ada!"
+          print("[OK] sched.h layout task_struct kembali stok persis (fix brick b121-b134)")
 
           # Kconfig: insert susfs options before endmenu
           kc = Path("drivers/kernelsu/Kconfig")
