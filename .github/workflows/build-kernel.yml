@@ -3055,18 +3055,38 @@ jobs:
           sc.write_text(t)
           print("[OK] supercall.c susfs hook + init ditambahkan")
 
-          # kernel_umount.c: call susfs_try_umount_all inside the ksu_cred override block
+          # kernel_umount.c: tag TASK_STRUCT_NON_ROOT_USER_APP_PROC for zygote-spawned
+          # apps BEFORE the ksu_module_mounted / ksu_kernel_umount_enabled gates
+          # (tanpa tag ini semua hook sus_path di fs/* tidak aktif untuk app biasa),
+          # lalu hubungkan susfs_try_umount_all di dalam loop umount.
           ku = Path("drivers/kernelsu/feature/kernel_umount.c")
           t = ku.read_text()
+          old_inc = "#include <linux/types.h>"
+          assert old_inc in t, "types.h include anchor not found in kernel_umount.c"
+          t = t.replace(old_inc, old_inc + "\n#ifdef CONFIG_KSU_SUSFS\n#include <linux/susfs_def.h>\n#endif", 1)
           old_ext = "extern int path_umount(struct path *path, int flags);"
           assert old_ext in t, "path_umount extern anchor not found in kernel_umount.c"
           t = t.replace(old_ext, old_ext + "\n#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT\nextern void susfs_try_umount_all(uid_t uid);\n#endif", 1)
+          old_fn = "int ksu_handle_umount(uid_t old_uid, uid_t new_uid)\n{"
+          assert old_fn in t, "ksu_handle_umount anchor not found in kernel_umount.c"
+          tag_block = (
+              "int ksu_handle_umount(uid_t old_uid, uid_t new_uid)\n"
+              "{\n"
+              "#ifdef CONFIG_KSU_SUSFS\n"
+              "    if ((is_appuid(new_uid) || new_uid == WEBVIEW_ZYGOTE_UID || is_isolated_process(new_uid)) &&\n"
+              "        (ksu_uid_should_umount(new_uid) || is_isolated_process(new_uid)) &&\n"
+              "        is_zygote(current_cred())) {\n"
+              "        current->susfs_task_state |= TASK_STRUCT_NON_ROOT_USER_APP_PROC;\n"
+              "    }\n"
+              "#endif"
+          )
+          t = t.replace(old_fn, tag_block, 1)
           old_loop = "    struct mount_entry *entry;\n    down_read(&mount_list_lock);"
           assert old_loop in t, "umount loop anchor not found in kernel_umount.c"
           new_loop = "#ifdef CONFIG_KSU_SUSFS_TRY_UMOUNT\n    susfs_try_umount_all(new_uid);\n#endif\n    struct mount_entry *entry;\n    down_read(&mount_list_lock);"
           t = t.replace(old_loop, new_loop, 1)
           ku.write_text(t)
-          print("[OK] kernel_umount.c susfs_try_umount_all dihubungkan")
+          print("[OK] kernel_umount.c TASK_STRUCT_NON_ROOT_USER_APP_PROC + susfs_try_umount_all dihubungkan")
           PY
           grep -n susfs_task_state include/linux/sched.h | head -4
           grep -n KSU_SUSFS drivers/kernelsu/Kconfig | head -5
