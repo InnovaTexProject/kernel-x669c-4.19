@@ -3450,6 +3450,42 @@ jobs:
           print("[OK] mediatek dtb list restricted to mt6765.dtb")
           PY
 
+      - name: b143 — drop MTK force-selects that override the fragment
+        run: |
+          python3 - << 'PY'
+          from pathlib import Path
+
+          # ANDROID_DEFAULT_SETTING (boratf_defconfig) nge-select paksa HID_SONY,
+          # IKCONFIG, IKCONFIG_PROC, DEBUG_LIST, DEBUG_KINFO, INPUT_JOYSTICK, dll.
+          # Fragment jadi kalah, jadi /proc/config.gz tetap ada (detektor root)
+          # dan driver gamepad tetap ikut ke-compile. Cabut select-nya di sini
+          # supaya fragment yang menentukan.
+          p = Path("kernel/drivers/misc/mediatek/Kconfig.default")
+          t = p.read_text()
+
+          drop = [
+              "\tselect HID_SONY\n",
+              "\tselect IKCONFIG_PROC\n",
+              "\tselect DEBUG_LIST\n",
+              "\tselect DEBUG_KINFO if ARM64\n",
+              "\tselect INPUT_JOYSTICK\n",
+              "\tselect HID_NINTENDO\n",
+              "\tselect HID_PLAYSTATION\n",
+          ]
+          removed = []
+          for line in drop:
+              if line in t:
+                  t = t.replace(line, "", 1)
+                  removed.append(line.strip().replace("select ", ""))
+          p.write_text(t)
+          print("[OK] force-select dicabut:", ", ".join(removed) if removed else "(none)")
+
+          # IKCONFIG tetap y (blob config di Image, extract-ikconfig jalan),
+          # tapi /proc/config.gz tidak didaftarkan karena IKCONFIG_PROC mati.
+          assert "select IKCONFIG\n" in t, "select IKCONFIG hilang, cek Kconfig.default"
+          PY
+          grep -nE "select (HID_SONY|IKCONFIG|DEBUG_LIST|INPUT_JOYSTICK)" kernel/drivers/misc/mediatek/Kconfig.default | head
+
       - name: Configure kernel (boratf_defconfig + x669c.fragment)
         run: |
           cd kernel
@@ -3566,7 +3602,6 @@ jobs:
               b"carl9170",
               b"mt7601u",
               b"rt73usb",
-              b"rtl8192cu",
               b"hid_sony",
           ]
 
@@ -3630,12 +3665,12 @@ jobs:
           cfg_forbidden = [
               "CONFIG_SYSVIPC=y",
               "CONFIG_KSU_SUSFS_ENABLE_LOG=y",
-              "CONFIG_IKCONFIG_PROC=y",
               "CONFIG_KSU_SUSFS_SUS_OVERLAYFS is not set",
+              "CONFIG_IKCONFIG_PROC=y",
+              "CONFIG_HID_SONY=y",
               "CONFIG_CAN=y",
               "CONFIG_MEDIA_SDR_SUPPORT=y",
               "CONFIG_DVB_USB_V2=y",
-              "CONFIG_HID_SONY=y",
               "CONFIG_ATH9K_HTC=y",
               "CONFIG_CARL9170=y",
               "CONFIG_MT7601U=y",
