@@ -3670,7 +3670,11 @@ jobs:
           cfg_forbidden = [
               "CONFIG_SYSVIPC=y",
               "CONFIG_KSU_SUSFS_ENABLE_LOG=y",
-              "CONFIG_KSU_SUSFS_SUS_OVERLAYFS is not set",
+              # b145: yang dilarang adalah SUS_OVERLAYFS NYALA. Versi lama salah tulis
+              # ("... is not set" masuk forbidden), jadi gate-nya malah gagal ketika
+              # option-nya mati, yaitu persis kondisi yang kita mau. Cek "harus mati"
+              # ditangani terpisah di cfg_must_off di bawah.
+              "CONFIG_KSU_SUSFS_SUS_OVERLAYFS=y",
               "CONFIG_IKCONFIG_PROC=y",
               "CONFIG_HID_SONY=y",
               "CONFIG_CAN=y",
@@ -3691,6 +3695,19 @@ jobs:
               found = tok in cfg
               print(f"  [{'FAIL' if found else 'OK'}] config forbidden: {tok} ({'PRESENT!' if found else 'absent'})")
               if found:
+                  ok = False
+
+          # b145: SUS_OVERLAYFS WAJIB benar-benar mati. Dua bentuk diterima sebagai
+          # "mati": baris "# CONFIG_... is not set" atau option-nya hilang sama sekali
+          # (kalau Kconfig-nya tidak ter-include). Yang dilarang cuma "=y".
+          must_off = {
+              "CONFIG_KSU_SUSFS_SUS_OVERLAYFS": "# CONFIG_KSU_SUSFS_SUS_OVERLAYFS is not set",
+          }
+          for name, offline in must_off.items():
+              on = f"{name}=y" in cfg
+              off = offline in cfg
+              print(f"  [{'FAIL' if on else 'OK'}] must be OFF: {name} (on={on}, off={off})")
+              if on:
                   ok = False
 
           if not ok:
