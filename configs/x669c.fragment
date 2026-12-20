@@ -32,8 +32,11 @@ CONFIG_KALLSYMS_ALL=y
 CONFIG_PSTORE=y
 CONFIG_PSTORE_RAM=y
 CONFIG_PSTORE_CONSOLE=y
-# b143: panic timeout 1 -> 5 detik supaya ramoops sempat flush sebelum reboot
-CONFIG_PANIC_TIMEOUT=5
+# b145: PANIC_TIMEOUT balik ke 1 (sama persis dengan b141/b142 yang terbukti boot).
+# b143 naikin ke 5 buat kasih waktu ramoops flush, tapi ternyata gak perlu:
+# ramoops console nulis ke reserved RAM real-time, bukan saat panic. Delta dari
+# baseline aman dijaga seminimal mungkin.
+CONFIG_PANIC_TIMEOUT=1
 
 # === Display (X669C 720x1612 90Hz FocalTech FT8057 DSI Video + DynFPS) ===
 CONFIG_MTK_LCM=y

@@ -2995,8 +2995,9 @@ jobs:
           cp ../patches/susfs-glue/selinux-susfs.c drivers/kernelsu/selinux/susfs.c
           cp ../patches/susfs-glue/selinux-susfs.h drivers/kernelsu/selinux/susfs.h
           patch -f -p1 --fuzz=3 < ../susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch || true
-          # b143 HARD GATE: hunk overlayfs WAJIB masuk, kalau tidak SUS_OVERLAYFS
-          # cuma jadi config kosong tanpa hook (patch di atas pakai '|| true').
+          # b145 HARD GATE: hunk overlayfs tetap WAJIB masuk (patch-nya idempoten dan
+          # tetap dikompilasi walau config off), supaya kalau nanti SUS_OVERLAYFS
+          # dinyalakan lagi, hook-nya benar-benar ada, bukan config kosong.
           python3 - <<'PYGATE'
           from pathlib import Path
           import sys
@@ -3508,9 +3509,14 @@ jobs:
           scripts/config --file out/.config -e KPM
           make $COMMON_FLAGS olddefconfig
           grep -E '^CONFIG_KPM=' out/.config
-          # b143: SUSFS full — SUS_OVERLAYFS ON (patch 4.19 udah punya hunk-nya),
+          # b145: SUS_OVERLAYFS DIMATIKAN PERMANEN. b144 brick (freeze di logo,
+          # pstore kosong, gak ada panic) gara-gara ini nyala. Catatan b125
+          # (commit 15793f28d) sudah nyimpen pelajarannya: hook SusFS v1.5.5 di
+          # fs/namespace.c bikin reorder Zygote mnt_id / susfs_last_fake_mnt_id
+          # dan FREEZE di 4.19 MTK. Hook overlayfs (inode/readdir/super/statfs)
+          # aman di-compile, tapi jalurnya nyentuh Zygote waktu magic mount aktif.
           # ENABLE_LOG tetap OFF di build produksi.
-          scripts/config --file out/.config -e KSU_SUSFS -e KSU_SUSFS_SUS_OVERLAYFS -d KSU_SUSFS_ENABLE_LOG
+          scripts/config --file out/.config -e KSU_SUSFS -d KSU_SUSFS_SUS_OVERLAYFS -d KSU_SUSFS_ENABLE_LOG
           # b143: /proc/config.gz disembunyikan dari detektor root (IKCONFIG tetap y
           # supaya scripts/extract-ikconfig dari dist/ masih bisa baca).
           scripts/config --file out/.config -d IKCONFIG_PROC
@@ -3641,7 +3647,6 @@ jobs:
           cfg = Path("kernel/out/.config").read_text()
           cfg_required = [
               "CONFIG_KSU_SUSFS=y",
-              "CONFIG_KSU_SUSFS_SUS_OVERLAYFS=y",
               "CONFIG_KSU_SUSFS_SUS_PATH=y",
               "CONFIG_KSU_SUSFS_SUS_MOUNT=y",
               "CONFIG_KSU_SUSFS_TRY_UMOUNT=y",
@@ -3651,7 +3656,7 @@ jobs:
               "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y",
               "CONFIG_KSU_MANUAL_SU=y",
               "CONFIG_KSU=y",
-              "CONFIG_PANIC_TIMEOUT=5",
+              "CONFIG_PANIC_TIMEOUT=1",
               "CONFIG_BATTERY_MT6357=y",
               "CONFIG_CHARGER_TYPE_MT6357=y",
               "CONFIG_MTK_CHARGER=y",
