@@ -20,6 +20,12 @@ jobs:
 
       - name: Install Clang, LLD & ARM64 cross-toolchain
         run: |
+          # Runner ubuntu-24.04 kadang punya repo Microsoft yang 403 (InRelease tak
+          # bertanda tangan) sehingga apt-get update exit 100. Repo itu tidak kita
+          # pakai (cuma butuh clang/lld/toolchain dari archive Ubuntu), jadi buang
+          # semua source yang nyentuh packages.microsoft.com sebelum update.
+          sudo rm -f /etc/apt/sources.list.d/*microsoft* /etc/apt/sources.list.d/*azure* 2>/dev/null || true
+          sudo sed -i '/packages\.microsoft\.com/d' /etc/apt/sources.list 2>/dev/null || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             bc bison flex libssl-dev libelf-dev cpio xz-utils zip unzip \
