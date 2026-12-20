@@ -2995,6 +2995,30 @@ jobs:
           cp ../patches/susfs-glue/selinux-susfs.c drivers/kernelsu/selinux/susfs.c
           cp ../patches/susfs-glue/selinux-susfs.h drivers/kernelsu/selinux/susfs.h
           patch -f -p1 --fuzz=3 < ../susfs4ksu/kernel_patches/50_add_susfs_in_kernel-4.19.patch || true
+          # b143 HARD GATE: hunk overlayfs WAJIB masuk, kalau tidak SUS_OVERLAYFS
+          # cuma jadi config kosong tanpa hook (patch di atas pakai '|| true').
+          python3 - <<'PYGATE'
+          from pathlib import Path
+          import sys
+
+          need = {
+              "fs/overlayfs/inode.c": "ovl_path_lowerdata(dentry, &realpath);",
+              "fs/overlayfs/readdir.c": "bypass_orig_flow:",
+              "fs/overlayfs/super.c": "ovl_path_lowerdata(root_dentry, &path);",
+              "fs/stat.c": "susfs",
+              "fs/namei.c": "susfs",
+              "fs/namespace.c": "susfs",
+          }
+          bad = False
+          for f, tok in need.items():
+              txt = Path(f).read_text()
+              ok = tok in txt
+              print(f"  [{'OK' if ok else 'FAIL'}] patch {f}: {tok}")
+              if not ok:
+                  bad = True
+          if bad:
+              sys.exit(1)
+          PYGATE
           python3 - <<'PY'
           from pathlib import Path
 
@@ -3448,14 +3472,18 @@ jobs:
           scripts/config --file out/.config -e KPM
           make $COMMON_FLAGS olddefconfig
           grep -E '^CONFIG_KPM=' out/.config
-          # b125: Clean normal stable SusFS (no SUS_OVERLAYFS, silent dmesg log)
-          scripts/config --file out/.config -e KSU_SUSFS -d KSU_SUSFS_SUS_OVERLAYFS -d KSU_SUSFS_ENABLE_LOG
+          # b143: SUSFS full — SUS_OVERLAYFS ON (patch 4.19 udah punya hunk-nya),
+          # ENABLE_LOG tetap OFF di build produksi.
+          scripts/config --file out/.config -e KSU_SUSFS -e KSU_SUSFS_SUS_OVERLAYFS -d KSU_SUSFS_ENABLE_LOG
+          # b143: /proc/config.gz disembunyikan dari detektor root (IKCONFIG tetap y
+          # supaya scripts/extract-ikconfig dari dist/ masih bisa baca).
+          scripts/config --file out/.config -d IKCONFIG_PROC
           make $COMMON_FLAGS olddefconfig
-          grep -E '^CONFIG_KSU_SUSFS' out/.config | head -20
+          grep -E '^CONFIG_KSU_SUSFS|^CONFIG_IKCONFIG' out/.config | head -25
           echo "=== SELinux toggle verification ==="
           grep -E '^CONFIG_SECURITY_SELINUX(_DEVELOP|_BOOTPARAM|_BOOTPARAM_VALUE)?=' out/.config
           echo "=== Key Active Config Verification ==="
-          grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_PSTORE|CONFIG_TRUSTONIC_TEE_SUPPORT|CONFIG_TRUSTONIC_TEE_VERSION|CONFIG_MTK_TEE_GP_SUPPORT|CONFIG_MICROTRUST_TEE_SUPPORT|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_MTK_HIGH_FRAME_RATE|CONFIG_TOUCHSCREEN_FT8057|CONFIG_MTK_CHARGER|CONFIG_CHARGER_BQ24158_V1|CONFIG_TCPC_RT1711H|CONFIG_TCPC_WUSB3801|CONFIG_USB_POWER_DELIVERY|CONFIG_TCT_PROJECT_BORATF|CONFIG_TCT_DEVICEINFO|CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_ATH9K_HTC|CONFIG_RTL8187|CONFIG_MT7601U|CONFIG_USB_CONFIGFS_F_HID|CONFIG_BT_HCIBTUSB|CONFIG_USB_SERIAL_CH341|CONFIG_SYSVIPC|CONFIG_NET_SCH_FQ_CODEL|CONFIG_DEFAULT_BBR|CONFIG_CRYPTO_ZSTD|CONFIG_MTK_GPU_VERSION|CONFIG_MTK_MD1_SUPPORT|CONFIG_CPU_FREQ_GOV_ONDEMAND|CONFIG_CPU_FREQ_GOV_USERSPACE|CONFIG_IOSCHED_BFQ|CONFIG_BLK_WBT|CONFIG_BLK_WBT_MQ)=' out/.config
+          grep -E '^(CONFIG_LOCALVERSION|CONFIG_KSU|CONFIG_KALLSYMS|CONFIG_PSTORE|CONFIG_TRUSTONIC_TEE_SUPPORT|CONFIG_TRUSTONIC_TEE_VERSION|CONFIG_MTK_TEE_GP_SUPPORT|CONFIG_MICROTRUST_TEE_SUPPORT|CONFIG_CUSTOM_KERNEL_LCM|CONFIG_MTK_HIGH_FRAME_RATE|CONFIG_TOUCHSCREEN_FT8057|CONFIG_MTK_CHARGER|CONFIG_CHARGER_BQ24158_V1|CONFIG_TCPC_RT1711H|CONFIG_TCPC_WUSB3801|CONFIG_USB_POWER_DELIVERY|CONFIG_TCT_PROJECT_BORATF|CONFIG_TCT_DEVICEINFO|CONFIG_TCT_FEATURE_BACKLIGHT_MAPPING|CONFIG_WLAN_DRV_BUILD_IN|CONFIG_RT2800USB|CONFIG_RTL8187|CONFIG_USB_CONFIGFS_F_HID|CONFIG_BT_HCIBTUSB|CONFIG_USB_SERIAL_CH341|CONFIG_SYSVIPC|CONFIG_NET_SCH_FQ_CODEL|CONFIG_DEFAULT_BBR|CONFIG_CRYPTO_ZSTD|CONFIG_MTK_GPU_VERSION|CONFIG_MTK_MD1_SUPPORT|CONFIG_CPU_FREQ_GOV_ONDEMAND|CONFIG_CPU_FREQ_GOV_USERSPACE|CONFIG_IOSCHED_BFQ|CONFIG_BLK_WBT|CONFIG_BLK_WBT_MQ)=' out/.config
 
       - name: Compile Linux 4.19.325 LTS Image.gz
         run: |
@@ -3527,6 +3555,20 @@ jobs:
           forbidden = [
               b"wusb3801",
           ]
+          # b143 trim gate: token yang HARUS hilang setelah CAN/SDR/HID_SONY dipangkas
+          trimmed = [
+              b"gs_usb",
+              b"rtl2832_sdr_urb_complete",
+              b"msi2500",
+              b"hackrf",
+              b"airspy",
+              b"ath9k_htc",
+              b"carl9170",
+              b"mt7601u",
+              b"rt73usb",
+              b"rtl8192cu",
+              b"hid_sony",
+          ]
 
           ok = True
           for tok in required:
@@ -3538,6 +3580,12 @@ jobs:
           for tok in forbidden:
               found = tok in img
               print(f"  [{'FAIL' if found else 'OK'}] forbidden: {tok.decode()} ({'PRESENT!' if found else 'absent'})")
+              if found:
+                  ok = False
+
+          for tok in trimmed:
+              found = tok in img
+              print(f"  [{'FAIL' if found else 'OK'}] trimmed: {tok.decode()} ({'STILL PRESENT!' if found else 'absent'})")
               if found:
                   ok = False
 
@@ -3555,9 +3603,59 @@ jobs:
               print("  [FAIL] Image.gz exceeds 32 MiB OFOX boot_a budget!")
               ok = False
 
+          cfg = Path("kernel/out/.config").read_text()
+          cfg_required = [
+              "CONFIG_KSU_SUSFS=y",
+              "CONFIG_KSU_SUSFS_SUS_OVERLAYFS=y",
+              "CONFIG_KSU_SUSFS_SUS_PATH=y",
+              "CONFIG_KSU_SUSFS_SUS_MOUNT=y",
+              "CONFIG_KSU_SUSFS_TRY_UMOUNT=y",
+              "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y",
+              "CONFIG_KSU_SUSFS_SPOOF_UNAME=y",
+              "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y",
+              "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y",
+              "CONFIG_KSU_MANUAL_SU=y",
+              "CONFIG_KSU=y",
+              "CONFIG_PANIC_TIMEOUT=5",
+              "CONFIG_BATTERY_MT6357=y",
+              "CONFIG_CHARGER_TYPE_MT6357=y",
+              "CONFIG_MTK_CHARGER=y",
+              "CONFIG_CHARGER_BQ24158_V1=y",
+              "CONFIG_TCPC_RT1711H=y",
+              "CONFIG_USB_POWER_DELIVERY=y",
+              "CONFIG_RT2800USB=y",
+              "CONFIG_MAC80211=y",
+              "CONFIG_CFG80211=y",
+          ]
+          cfg_forbidden = [
+              "CONFIG_SYSVIPC=y",
+              "CONFIG_KSU_SUSFS_ENABLE_LOG=y",
+              "CONFIG_IKCONFIG_PROC=y",
+              "CONFIG_KSU_SUSFS_SUS_OVERLAYFS is not set",
+              "CONFIG_CAN=y",
+              "CONFIG_MEDIA_SDR_SUPPORT=y",
+              "CONFIG_DVB_USB_V2=y",
+              "CONFIG_HID_SONY=y",
+              "CONFIG_ATH9K_HTC=y",
+              "CONFIG_CARL9170=y",
+              "CONFIG_MT7601U=y",
+              "CONFIG_RT73USB=y",
+              "CONFIG_RTL8192CU=y",
+          ]
+          for tok in cfg_required:
+              found = tok in cfg
+              print(f"  [{'OK' if found else 'FAIL'}] config required: {tok}")
+              if not found:
+                  ok = False
+          for tok in cfg_forbidden:
+              found = tok in cfg
+              print(f"  [{'FAIL' if found else 'OK'}] config forbidden: {tok} ({'PRESENT!' if found else 'absent'})")
+              if found:
+                  ok = False
+
           if not ok:
               sys.exit(1)
-          print("[PASS] All X669C hardware driver binary gates passed!")
+          print("[PASS] All X669C hardware + config gates passed!")
           PY
 
       - name: Package AnyKernel3 flashable zip (OrangeFox R12.0 ready)
