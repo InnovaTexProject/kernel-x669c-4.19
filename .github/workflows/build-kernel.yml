@@ -3301,23 +3301,15 @@ jobs:
           gp.write_text(t)
           print("[OK] Patched DISP_CCORR0 hardware 150% saturation + /sys/kernel/innovatex/saturation")
 
-          # 2. Official Kali NetHunter mac80211 Wi-Fi Packet Injection patch (net/mac80211/tx.c)
+          # 2. b148: patch injection NetHunter (net/mac80211/tx.c) TIDAK dipasang.
+          # Anchor aslinya dicabut supaya kalau nanti dipanggil lagi CI langsung gagal,
+          # bukan diam-diam lolos. Kalau butuh monitor TX lagi, pakai cfg80211 tetap
+          # jalan (RX/monitor mode aktif), cuma TX lintas-channel yang dibatasi regulasi.
           txp = Path("kernel/net/mac80211/tx.c")
           tx = txp.read_text()
-          old_inj = (
-              "\tif (!cfg80211_reg_can_beacon(local->hw.wiphy, chandef,\n"
-              "\t\t\t\t     sdata->vif.type))\n"
-              "\t\tgoto fail_rcu;"
-          )
-          assert old_inj in tx, "net/mac80211/tx.c injection anchor not found"
-          new_inj = (
-              "\t/* Kali NetHunter mac80211 injection patch: allow monitor TX across all channels */\n"
-              "\tif (0 && !cfg80211_reg_can_beacon(local->hw.wiphy, chandef,\n"
-              "\t\t\t\t     sdata->vif.type))\n"
-              "\t\tgoto fail_rcu;"
-          )
-          txp.write_text(tx.replace(old_inj, new_inj, 1))
-          print("[OK] Patched net/mac80211/tx.c for unrestricted Kali NetHunter packet injection")
+          inj_marker = "Kali NetHunter mac80211 injection patch"
+          assert inj_marker not in tx, "net/mac80211/tx.c sudah dipatch injection, b148 harus bersih"
+          print("[OK] net/mac80211/tx.c bersih (tanpa patch injection NetHunter)")
           PY
 
       - name: Patch FT8057 gesture double-tap to KEY_POWER (DT2W on AOSP/GSI)
@@ -3541,6 +3533,27 @@ jobs:
               if found:
                   ok = False
 
+          # b148 trim gate: token NetHunter yang HARUS hilang dari Image setelah
+          # CAN/CARsenal + SDR (HackRF/AirSpy/MSI2500/RTL-SDR) + multi-chipset USB
+          # Wi-Fi dibuang. Catatan: "rtl8192cu" TIDAK dipakai sebagai token karena
+          # string itu masih nyangkut di dalam driver rtl8xxxu (b143 fix1).
+          trimmed = [
+              b"gs_usb",
+              b"rtl2832_sdr_urb_complete",
+              b"msi2500",
+              b"hackrf",
+              b"airspy",
+              b"ath9k_htc",
+              b"carl9170",
+              b"mt7601u",
+              b"rt73usb",
+          ]
+          for tok in trimmed:
+              found = tok in img
+              print(f"  [{'FAIL' if found else 'OK'}] trimmed: {tok.decode()} ({'STILL PRESENT!' if found else 'absent'})")
+              if found:
+                  ok = False
+
           # CMDQ safety: either secure path is disabled (matches X669C stock), or guarded by gce-svp check
           if b"cmdq_mbox_sec_chan_id" in img and b"mediatek,mailbox-gce-svp" not in img:
               print("  [FAIL] cmdq_mbox_sec_chan_id present WITHOUT mediatek,mailbox-gce-svp guard!")
@@ -3663,7 +3676,7 @@ jobs:
           body: |
             ### Bahasa Indonesia
             Kernel custom Linux **4.19.325 LTS (CIP SLTS v4.19-st20)** untuk **Infinix HOT 30i (X669C, MT6765 Helio G37)**, dibangun dari donor `anoraktrend/android_kernel_tcl_boratf` branch `lineage-24.0` dengan semua patch InnovaTexProject X669C terpasang.
-            - **SukiSU-Nova** (branch legacy, manual hook) + **NetHunter suite lengkap** + **Trustonic TEE 500** mengikuti kebutuhan stock Android 12 X669C (FBE, Gatekeeper, Keymaster).
+            - **SukiSU-Nova** (branch legacy, manual hook) + **Trustonic TEE 500** mengikuti kebutuhan stock Android 12 X669C (FBE, Gatekeeper, Keymaster). NetHunter CARsenal/SDR dimatikan di b148.
             - **Sejak b142: bootstrap root tanpa flash kernel lain.** Fallback `su -> /system/bin/sh` yang dihapus SukiSU-Nova upstream dikembalikan. Setelah factory reset (atau wipe `/data`), `/data/adb/ksud` kosong, dan build lama membuat Manager gagal `Failed to grant Root!` karena `su` tidak punya tujuan. Di b142, selama ksud belum ada, `su` dijalankan sebagai `/system/bin/sh` dengan kredensial root, sehingga Manager bisa menulis `/data/adb/ksud` sendiri saat pertama dibuka. Tidak perlu lagi flash b79 untuk bootstrap. Kalau ksud sudah ada, perilaku tetap seperti v3.0.0 asli.
             - **PERBAIKAN PENTING sejak build b55: bug latch charger OTG.** Di build b53/b54, mencolokkan HP ke port USB host lain (misalnya TV box) bisa membuat deteksi charger berhenti bekerja sampai reboot: layar tetap menunjukkan "Charging" padahal baterai tidak mengisi, LED tetap menyala, dan charger asli yang dicolokkan berikutnya tidak terdeteksi. Penyebabnya: boost 5V OTG AW32257 ikut menyala saat HP berada di mode device, sehingga VBUS buatan HP sendiri membuat PMIC tidak pernah melihat pelepasan kabel. Mulai b55 boost OTG hanya aktif saat HP benar-benar menjadi host. Jika HP kamu terkena bug ini di build lama, **reboot sekali** akan memulihkannya, lalu perbarui ke build b55 atau lebih baru.
             - **Isi rilis:** zip AnyKernel3 dengan device check X669C aktif (menolak dipasang di perangkat lain) dan deteksi slot A/B aktif (hanya mem-flash slot yang sedang aktif, lalu mencetak slot terdeteksi di log installer), boot image slot-neutral untuk fastboot ke `boot_a` atau `boot_b`, `Image.gz`, dan file config lengkap (`.config`) sesuai build ini.
@@ -3672,7 +3685,7 @@ jobs:
             - **Peringatan:** custom kernel selalu membawa risiko. Rilis ini **hanya untuk Infinix HOT 30i (X669C)**. Backup data dan boot image stock kamu sebelum memasang, pastikan baterai cukup, dan setelah flash pertama uji pengisian daya dengan charger asli.
             ### English
             Custom Linux **4.19.325 LTS (CIP SLTS v4.19-st20)** kernel for the **Infinix HOT 30i (X669C, MT6765 Helio G37)**, built from the `anoraktrend/android_kernel_tcl_boratf` donor on branch `lineage-24.0` with all InnovaTexProject X669C patches applied.
-            - **SukiSU-Nova** (v3.0.0, manual hook 4.19) + **full NetHunter suite** + **Trustonic TEE 500** matching the X669C stock Android 12 requirements (FBE, Gatekeeper, Keymaster).
+            - **SukiSU-Nova** (v3.0.0, manual hook 4.19) + **Trustonic TEE 500** matching the X669C stock Android 12 requirements (FBE, Gatekeeper, Keymaster). NetHunter CARsenal/SDR is off in b148.
             - **Since b142: root bootstrap without flashing another kernel.** Restored the `su -> /system/bin/sh` fallback that upstream SukiSU-Nova removed. After a factory reset (or a `/data` wipe) `/data/adb/ksud` is gone, and older builds made the Manager fail with `Failed to grant Root!` because `su` had no target. On b142, while ksud is missing, `su` runs `/system/bin/sh` with root credentials, so the Manager can write `/data/adb/ksud` itself the first time it is opened. No more flashing b79 just to bootstrap. Once ksud exists, behaviour is the stock v3.0.0 one.
             - **IMPORTANT FIX since build b55: OTG charger latch bug.** On builds b53/b54, plugging the phone into another USB host port (for example a TV box) could stop charger detection until the next reboot: the battery indicator kept showing "Charging" while not actually charging, the LED stayed on, and a subsequently plugged genuine charger was never detected. Root cause: the AW32257 5V OTG boost also turned on while the phone was in device mode, so the phone's own generated VBUS made the PMIC never see the cable removal. Since b55 the OTG boost only activates when the phone is genuinely the host. If you hit this bug on an older build, **one reboot** will clear it, then update to build b55 or newer.
             - **Release contents:** AnyKernel3 zip with the X669C device check enabled (refuses to install on other hardware) and active A/B slot detection (flashes only the currently active slot and prints the detected slot in the installer log), a slot-neutral boot image for fastboot to `boot_a` or `boot_b`, `Image.gz`, and the full build `.config`.
