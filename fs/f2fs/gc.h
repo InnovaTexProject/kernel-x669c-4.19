@@ -1,0 +1,211 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+/*
+ * fs/f2fs/gc.h
+ *
+ * Copyright (c) 2012 Samsung Electronics Co., Ltd.
+ *             http://www.samsung.com/
+ */
+#define GC_THREAD_MIN_WB_PAGES		1	/*
+						 * a threshold to determine
+						 * whether IO subsystem is idle
+						 * or not
+						 */
+#define DEF_GC_THREAD_URGENT_SLEEP_TIME	500	/* 500 ms */
+#define DEF_GC_THREAD_MIN_SLEEP_TIME	30000	/* milliseconds */
+#define DEF_GC_THREAD_MAX_SLEEP_TIME	60000
+#define DEF_GC_THREAD_NOGC_SLEEP_TIME	300000	/* wait 5 min */
+
+/* choose candidates from sections which has age of more than 7 days */
+#define DEF_GC_THREAD_AGE_THRESHOLD		(60 * 60 * 24 * 7)
+#define DEF_GC_THREAD_CANDIDATE_RATIO		20	/* select 20% oldest sections as candidates */
+#define DEF_GC_THREAD_MAX_CANDIDATE_COUNT	10	/* select at most 10 sections as candidates */
+#define DEF_GC_THREAD_AGE_WEIGHT		60	/* age weight */
+#define DEFAULT_ACCURACY_CLASS			10000	/* accuracy class */
+
+#define LIMIT_INVALID_BLOCK	40 /* percentage over total user space */
+#define LIMIT_FREE_BLOCK	40 /* percentage over invalid + free space */
+
+// #ifdef VENDOR_EDIT
+// cheng.chang@ARCH, 2021-11-30 add for f2fs antiaging
+#ifdef CONFIG_F2FS_TCT_EXT
+#undef DEF_GC_THREAD_MAX_SLEEP_TIME
+#undef DEF_GC_THREAD_NOGC_SLEEP_TIME
+#undef LIMIT_INVALID_BLOCK
+#define DEF_GC_THREAD_MAX_SLEEP_TIME	300000  /* 5min */
+#define DEF_GC_THREAD_NOGC_SLEEP_TIME	600000	/* wait 10 min */
+#define MIN_GC_THREAD_SLEEP_TIME	2000
+#define LIMIT_INVALID_BLOCK	20 /* percentage over total user space */
+extern block_t tf2fs_seg_freefrag(struct f2fs_sb_info *sbi, unsigned int segno, block_t *blocks, unsigned int n);
+#endif
+// #endif /*VENDOR_EDIT*/
+
+#define DEF_GC_FAILED_PINNED_FILES	2048
+
+/* Search max. number of dirty segments to select a victim segment */
+#define DEF_MAX_VICTIM_SEARCH 4096 /* covers 8GB */
+
+struct f2fs_gc_kthread {
+	struct task_struct *f2fs_gc_task;
+	wait_queue_head_t gc_wait_queue_head;
+
+// #ifdef VENDOR_EDIT
+// cheng.chang@ARCH, 2021-11-30 add for f2fs antiaging
+#ifdef CONFIG_F2FS_TCT_EXT
+	wait_queue_head_t fggc_wait_queue_head;
+#endif
+// #endif /*VENDOR_EDIT*/
+
+	/* for gc sleep time */
+	unsigned int urgent_sleep_time;
+	unsigned int min_sleep_time;
+	unsigned int max_sleep_time;
+	unsigned int no_gc_sleep_time;
+
+	/* for changing gc mode */
+	unsigned int gc_wake;
+};
+
+struct gc_inode_list {
+	struct list_head ilist;
+	struct radix_tree_root iroot;
+};
+
+struct victim_info {
+	unsigned long long mtime;	/* mtime of section */
+	unsigned int segno;		/* section No. */
+};
+
+struct victim_entry {
+	struct rb_node rb_node;		/* rb node located in rb-tree */
+	union {
+		struct {
+			unsigned long long mtime;	/* mtime of section */
+			unsigned int segno;		/* segment No. */
+		};
+		struct victim_info vi;	/* victim info */
+	};
+	struct list_head list;
+};
+
+/*
+ * inline functions
+ */
+static inline block_t free_user_blocks(struct f2fs_sb_info *sbi)
+{
+	if (free_segments(sbi) < overprovision_segments(sbi))
+		return 0;
+	else
+		return (free_segments(sbi) - overprovision_segments(sbi))
+			<< sbi->log_blocks_per_seg;
+}
+
+static inline block_t limit_invalid_user_blocks(struct f2fs_sb_info *sbi)
+{
+	return (long)(sbi->user_block_count * LIMIT_INVALID_BLOCK) / 100;
+}
+
+static inline block_t limit_free_user_blocks(struct f2fs_sb_info *sbi)
+{
+	block_t reclaimable_user_blocks = sbi->user_block_count -
+		written_block_count(sbi);
+	return (long)(reclaimable_user_blocks * LIMIT_FREE_BLOCK) / 100;
+}
+
+static inline void increase_sleep_time(struct f2fs_gc_kthread *gc_th,
+							unsigned int *wait)
+{
+	unsigned int min_time = gc_th->min_sleep_time;
+	unsigned int max_time = gc_th->max_sleep_time;
+
+	if (*wait == gc_th->no_gc_sleep_time)
+		return;
+
+	if ((long long)*wait + (long long)min_time > (long long)max_time)
+		*wait = max_time;
+	else
+		*wait += min_time;
+}
+
+static inline void decrease_sleep_time(struct f2fs_gc_kthread *gc_th,
+							unsigned int *wait)
+{
+	unsigned int min_time = gc_th->min_sleep_time;
+
+	if (*wait == gc_th->no_gc_sleep_time)
+		*wait = gc_th->max_sleep_time;
+
+	if ((long long)*wait - (long long)min_time < (long long)min_time)
+		*wait = min_time;
+	else
+		*wait -= min_time;
+}
+
+static inline bool has_enough_invalid_blocks(struct f2fs_sb_info *sbi)
+{
+	block_t invalid_user_blocks = sbi->user_block_count -
+					written_block_count(sbi);
+	/*
+	 * Background GC is triggered with the following conditions.
+	 * 1. There are a number of invalid blocks.
+	 * 2. There is not enough free space.
+	 */
+	if (invalid_user_blocks > limit_invalid_user_blocks(sbi) &&
+			free_user_blocks(sbi) < limit_free_user_blocks(sbi))
+		return true;
+	return false;
+}
+
+#ifdef CONFIG_F2FS_TCT_EXT
+
+/* check PFA_* in schec.h to avoid conflict */
+#define PFA_GC_THREAD 16
+TASK_PFA_TEST(GC_THREAD, gc_thread)
+TASK_PFA_SET(GC_THREAD, gc_thread)
+TASK_PFA_CLEAR(GC_THREAD, gc_thread)
+
+static inline void set_gc_thread(void)
+{
+	task_set_gc_thread(current);
+}
+
+static inline void clear_gc_thread(void)
+{
+	task_clear_gc_thread(current);
+}
+
+static inline bool is_gc_thread(void)
+{
+	return task_gc_thread(current);
+}
+
+static inline void tune_gc_wait_time(struct f2fs_sb_info *sbi,
+				     unsigned int *wait_ms)
+{
+	block_t invalid_user_blocks = sbi->user_block_count -
+					written_block_count(sbi);
+
+	bool speedup_gc = free_segments(sbi) < 3*overprovision_segments(sbi) &&
+		free_user_blocks(sbi) < invalid_user_blocks/4;
+
+	if (speedup_gc) {
+		if (!is_idle(sbi, GC_TIME))
+			*wait_ms = 2 * MIN_GC_THREAD_SLEEP_TIME;
+		else
+			*wait_ms = MIN_GC_THREAD_SLEEP_TIME;
+	}
+}
+
+static inline void wake_up_gc_thread_ondemand(struct f2fs_sb_info *sbi)
+{
+	static unsigned long last_wakeup_time = 0;
+	bool wakeup = time_is_before_jiffies(last_wakeup_time + 60*HZ) &&
+			f2fs_need_SSR(sbi);
+
+	if (wakeup && waitqueue_active(&sbi->gc_thread->gc_wait_queue_head)) {
+		last_wakeup_time = get_jiffies_64();
+		f2fs_info(sbi, "trigger f2fs gc ondemand.");
+		sbi->gc_thread->gc_wake = 1;
+		wake_up_interruptible_all(&sbi->gc_thread->gc_wait_queue_head);
+	}
+}
+#endif
